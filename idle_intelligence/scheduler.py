@@ -1,0 +1,125 @@
+"""Short, resumable, strictly serial batches with cooperative resource checks."""
+
+import os
+import shutil
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from tracks.fields import integer, require
+
+from .engine import TERMINAL
+from .inputs import linked, parse
+
+
+@contextmanager
+def exclusive(home, name="run"):
+    lockfile = home / f".{name}.lock"
+    if os.path.lexists(lockfile):
+        require(not linked(lockfile), "锁文件异常")
+    with lockfile.open("a+b") as lock:
+        if not lock.tell():
+            lock.write(b"0")
+            lock.flush()
+        lock.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ValueError("已有批次在处理这个工作区，请稍后重试") from exc
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def headroom(home, limits):
+    mb = 1024**2
+    if shutil.disk_usage(home).free < limits["min_free_mb"] * mb:
+        return "磁盘余量不足，请腾出空间后继续"
+    size = 0
+    for root, folders, files in os.walk(home):
+        folders[:] = [x for x in folders if not linked(Path(root) / x)]
+        for name in files:
+            try:
+                size += os.lstat(os.path.join(root, name)).st_size
+            except FileNotFoundError:
+                continue
+            if size >= limits["workspace_mb"] * mb:
+                return "工作区已达容量上限，请先备份并整理"
+    return None
+
+
+def ranked(tasks, policy):
+    order = {"checking": 0, "decision": 1, "review": 2, "working": 3, "ready": 4, "new": 5}
+    active = (t for t in tasks if t["stage"] not in TERMINAL and not t["paused"])
+    return sorted(active, key=lambda t: (order[t["stage"]], -policy.score(t), t["id"]))
+
+
+def run(engine, limit=None, tokens=None, minutes=None):
+    store, policy = engine.store, engine.policy
+    limits = policy.limits
+    cap = integer(limit if limit is not None else limits["batch"], "批次", 1, limits["batch"])
+    tokens = integer(limits["planned_tokens"] if tokens is None else tokens, "预计 Token", 0, limits["planned_tokens"])
+    minutes = integer(limits["max_attention_minutes"] if minutes is None else minutes,
+                      "预计注意力", 0, limits["max_attention_minutes"])
+    end = time.monotonic() + limits["seconds"]
+    report = {"added": [], "processed": [], "deferred": [], "errors": [], "stop": ""}
+
+    def stop():
+        if time.monotonic() >= end:
+            report["stop"] = "本轮时间已用完，下次 run 继续"
+        else:
+            report["stop"] = headroom(store.home, limits) or ""
+        return bool(report["stop"])
+
+    with exclusive(store.home):
+        if stop():
+            return report
+        inbox = store.home / "inbox"
+        for path in sorted(inbox.iterdir()):
+            if path.suffix.lower() not in (".json", ".md"):
+                continue
+            if time.monotonic() >= end:
+                report["stop"] = "达到时间上限，下次 run 继续"
+                return report
+            try:
+                uid, created = engine.add(parse(path, policy), path.name)
+                if created:
+                    report["added"].append(uid)
+                    if len(report["added"]) >= cap:
+                        break
+            except (ValueError, OSError) as exc:
+                report["errors"].append(f"{path.name} · {exc}")
+        for task in ranked(store.tasks(), policy):
+            if len(report["processed"]) >= cap or stop():
+                break
+            if task["stage"] not in ("checking", "ready"):
+                continue
+            if task["track"] not in policy.enabled:
+                report["deferred"].append(task["id"])
+                continue
+            if task["stage"] == "checking" and task["data"] is None:
+                continue
+            try:
+                if task["stage"] == "ready":
+                    if not policy.fits(task, tokens, minutes):
+                        report["deferred"].append(task["id"])
+                        continue
+                    task = engine.execute(task)
+                    tokens -= task["tokens"]
+                    minutes -= task["attention"]
+                report["processed"].append(task["id"])
+                if task["stage"] == "checking" and not stop():
+                    engine.check(task)
+            except (ValueError, OSError) as exc:
+                report["errors"].append(f"#{task['id']} · {exc}")
+    return report

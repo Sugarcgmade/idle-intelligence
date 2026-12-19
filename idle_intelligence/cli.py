@@ -1,0 +1,284 @@
+"""Command-line interface for the owner, the PI and independent contributors."""
+
+import argparse
+import re
+import shutil
+import sqlite3
+import sys
+import webbrowser
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from urllib.error import URLError
+
+from tracks import LABELS, MODULES
+from tracks.fields import require
+
+from . import __version__
+from .demo import demo
+from .discovery import candidates
+from .engine import Engine, next_action, status
+from .gitops import history_log, scan, snapshot
+from .inputs import parse, read_text
+from .metrics import metrics
+from .policy import DEFAULT_HOME, Policy, encode
+from .reports import documents, export, headline, highlighted, markdown
+from .scheduler import ranked, run
+from .store import Store
+from .worker import assist
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="python idle.py", description="闲置智能 · 本地任务、证据与交付",
+                                epilog="不带参数查看下一步。首次体验可运行 python idle.py demo --open。")
+    p.add_argument("--home", type=Path, default=DEFAULT_HOME, help="独立工作区目录，放在子命令之前")
+    p.add_argument("--version", action="version", version=__version__)
+    cmds = p.add_subparsers(dest="cmd", title="可用命令", metavar="命令")
+
+    def command(name, desc, *args, uid=False, actor=False, open_page=False):
+        c = cmds.add_parser(name, help=desc, description=desc)
+        if uid:
+            c.add_argument("id", type=int, help="任务编号")
+        for arg in args:
+            c.add_argument(arg)
+        if actor:
+            c.add_argument("--by", required=True, help="如实填写实际负责人的署名")
+        if open_page:
+            c.add_argument("--open", action="store_true", help="用默认浏览器打开本地看板")
+        return c
+
+    command("demo", "独立演示四条线的完整流程", open_page=True)
+    c = command("run", "接收材料，执行一批已立项工作，刷新看板", open_page=True)
+    c.add_argument("--limit", type=int, help="本轮最多处理几项")
+    c.add_argument("--tokens", type=int, help="本轮预计 Token 上限")
+    c.add_argument("--minutes", type=int, help="本轮预计人工分钟上限")
+    command("next", "按优先级查看下一步")
+    command("board", "只更新看板与交接单", open_page=True)
+    command("doctor", "检查环境、数据库、角色和资源限制")
+    c = command("add", "录入自由题，等待 PI 立项")
+    c.add_argument("track", choices=MODULES)
+    c.add_argument("title")
+    c.add_argument("--brief", help="已有材料或问题边界")
+    c.add_argument("--source")
+    c.add_argument("--value", type=int, default=3, help="预期价值 1–5")
+    c.add_argument("--chance", type=float, default=0.5, help="估计成功概率 0–1")
+    c.add_argument("--tokens", type=int, default=2000)
+    c.add_argument("--attention", type=int, default=2, help="预计人工分钟")
+    command("import", "从 JSON 或 Markdown 导入", "file")
+    command("scan", "读取本地 Git 仓库已提交的 Markdown", "repo")
+    c = command("collect", "显式只读联网，按方向发现公开候选")
+    c.add_argument("track", choices=[*MODULES, "all"])
+    c.add_argument("--count", type=int, default=3, help="每条线 1–10 项")
+    c = command("list", "查看任务状态")
+    c.add_argument("--track", choices=MODULES)
+    command("inbox", "只列出高价值未读交付")
+    command("read", "将一次交付标记为已读", uid=True)
+    c = command("show", "查看任务、输入和完整事件记录", uid=True)
+    c.add_argument("--json", action="store_true")
+    c = command("plan", "PI 设定立项理由与可检验标准", uid=True, actor=True)
+    c.add_argument("--why", required=True)
+    c.add_argument("--criterion", required=True)
+    for action, hint in (("pause", "暂停"), ("resume", "恢复")):
+        command(action, hint, uid=True).add_argument("--reason", default=hint)
+    command("note", "保存进度或反例", "text", uid=True, actor=True)
+    c = command("assist", "预览一条文字交接，默认不发送", uid=True)
+    c.add_argument("--to", default="step-5", help="step-5，或仅手动交接的 neon / helium")
+    c.add_argument("--send", action="store_true", help="确认可分享且有可用免费额度，单次调用 dsh Step 5")
+    c = command("submit", "交回自定义任务的 UTF-8 文本产物", "file", uid=True, actor=True)
+    c.add_argument("--summary", required=True)
+    c = command("verify", "登记独立复核实测记录", uid=True, actor=True)
+    c.add_argument("verdict", choices=("pass", "fail"))
+    c.add_argument("--proof", required=True, help="含复现条件、实测结果和局限的 UTF-8 文本文件")
+    c = command("review", "登记独立审查的结论和反例", uid=True, actor=True)
+    c.add_argument("verdict", choices=("pass", "fail"))
+    c.add_argument("--note", required=True)
+    c = command("decide", "PI 终审或终止", uid=True, actor=True)
+    c.add_argument("choice", choices=("deliver", "rescue", "stop"))
+    c.add_argument("--note", required=True)
+    c.add_argument("--route", help="挽救时必须填写新路线")
+    c.add_argument("--headline", help="交付给用户的一句话，保留局限")
+    c.add_argument("--value", type=int, help="终审后的实际价值 1–5，默认沿用预估")
+    command("search", "在历史记录和证据中查找关键词", "query")
+    c = command("reuse", "复用已归档的经验", uid=True, actor=True)
+    c.add_argument("source", type=int, help="来源任务编号")
+    c.add_argument("--note", required=True)
+    c = command("feedback", "登记实际反馈，凭据编号全库唯一", uid=True)
+    c.add_argument("kind", choices=("income", "cost", "tokens", "minutes", "accepted", "declined",
+                                    "replicated", "refuted", "overrated", "missed"))
+    c.add_argument("--ref", required=True, help="唯一凭据编号，勿填机密")
+    c.add_argument("--amount", help="金额单位为元，支持两位小数，分钟与 Token 为整数")
+    c.add_argument("--note", required=True)
+    command("stats", "查看实际投入、收益、复核与复用")
+    command("backup", "在线备份并检查 SQLite 完整性")
+    command("snapshot", "用独立本地 Git 保存报告快照")
+    command("history", "查看最近的报告快照")
+    return p
+
+
+def amount(kind, value):
+    if kind not in ("income", "cost", "tokens", "minutes"):
+        require(value is None, "此反馈无需 --amount")
+        return 0
+    require(value is not None, "请填写 --amount")
+    if kind in ("income", "cost"):
+        require(re.fullmatch(r"[0-9]{1,11}(?:\.[0-9]{1,2})?", value), "金额需为非负数，最多两位小数")
+        return int(Decimal(value) * 100)
+    return int(value)
+
+
+def print_task(t):
+    print(f"#{t['id']:04}  {LABELS[t['track']]}  {status(t)}  {t['title']}\n       {next_action(t)}")
+
+
+def panel(path, should_open):
+    print(f"看板  {path}")
+    if should_open:
+        if not webbrowser.open(path.as_uri()):
+            print("浏览器未启动，请打开上方文件。", file=sys.stderr)
+            return 1
+    return 0
+
+
+def batch(result):
+    print(f"新增 {len(result['added'])} 项，处理 {len(result['processed'])} 项，"
+          f"受预算或方向限制 {len(result['deferred'])} 项。")
+    if result["deferred"]:
+        print("暂缓任务", *result["deferred"])
+    if result["stop"]:
+        print(result["stop"], file=sys.stderr)
+    for error in result["errors"]:
+        print(error, file=sys.stderr)
+    return int(bool(result["stop"] or result["errors"]))
+
+
+def collect(args, engine):
+    failures = 0
+    enabled = engine.policy.enabled
+    tracks = enabled if args.track == "all" else [args.track]
+    for track in tracks:
+        require(track in enabled, "此方向已停用")
+        try:
+            items = candidates(track, args.count)
+            added = sum(engine.add(item, "公开发现")[1] for item in items)
+            print(f"{LABELS[track]}  获取 {len(items)} 条，新增 {added} 项待筛选")
+        except (OSError, URLError, ValueError) as exc:
+            print(f"{LABELS[track]} 获取失败，保留原记录。{exc}", file=sys.stderr)
+            failures += 1
+    return int(failures > 0)
+
+
+def dispatch(a, e):
+    cmd = a.cmd or "next"
+    store, policy = e.store, e.policy
+    uid, by = getattr(a, "id", None), getattr(a, "by", None)
+    changed, result = None, 0
+    if cmd in ("list", "next", "search", "inbox"):
+        tasks = store.tasks()
+        if cmd == "next":
+            tasks = ranked(tasks, policy)[:5]
+        if cmd == "list" and a.track:
+            tasks = [t for t in tasks if t["track"] == a.track]
+        if cmd == "search":
+            tasks = [t for t in tasks if a.query.casefold() in markdown(t, store.events(t["id"])).casefold()]
+        if cmd == "inbox":
+            tasks = [t for t in tasks if highlighted(t, policy)]
+        for task in tasks:
+            print_task(task)
+            if cmd == "inbox":
+                print("      ", headline(task))
+        if not tasks:
+            print("没有匹配的任务。" if cmd != "next" else "暂无待办。放入材料后运行 run，或用 demo --open 体验。")
+        return 0
+    elif cmd == "doctor":
+        print("Python", sys.version.split()[0], "· SQLite", sqlite3.sqlite_version, "· Git", shutil.which("git") or "未安装")
+        print("工作区", store.home)
+        print("完整性", store.db.execute("PRAGMA quick_check").fetchone()[0])
+        print("PI", *policy.leaders, "· 交接角色", *policy.workers)
+        print("dsh", shutil.which("dsh") or "未发现", "· agy", shutil.which("agy") or "未发现")
+        print("命令存在不代表已授权或有余额。默认不调用外部模型。")
+        print("策略", encode(policy.limits))
+        return 0
+    elif cmd == "show":
+        task, events = store.get(uid), store.events(uid)
+        print(encode({"task": task, "events": events}) if a.json else markdown(task, events))
+        return 0
+    elif cmd == "stats":
+        for k, v in metrics(store.tasks(), store.receipts()).items():
+            print(f"{k}  {v}")
+        return 0
+    elif cmd == "history":
+        print(history_log(store))
+        return 0
+    elif cmd == "backup":
+        print("备份已校验", store.backup())
+        return 0
+    elif cmd == "snapshot":
+        print("本地报告版本", snapshot(store, documents(store, store.tasks())))
+        return 0
+    elif cmd in ("add", "import", "scan"):
+        if cmd == "add":
+            raw = {k: v for k, v in vars(a).items() if k not in ("cmd", "home") and v is not None}
+        elif cmd == "import":
+            raw = parse(Path(a.file), policy)
+        else:
+            raw = scan(a.repo, policy)
+        uid, created = e.add(raw, Path(a.file).name if cmd == "import" else cmd)
+        print("已新增" if created else "已存在，未重复建项")
+        changed = store.get(uid)
+    elif cmd == "collect":
+        result = collect(a, e)
+    elif cmd == "plan":
+        changed = e.plan(uid, by, a.why, a.criterion)
+    elif cmd in ("pause", "resume"):
+        changed = e.pause(uid, cmd == "pause", a.reason)
+    elif cmd == "note":
+        changed = e.note(uid, by, a.text)
+    elif cmd == "assist":
+        item = assist(e, uid, a.to, a.send)
+        if not a.send:
+            print(f"仅预览，未发送给 {a.to}。\n{item}")
+            return 0
+        changed = item
+    elif cmd == "submit":
+        changed = e.submit(uid, by, a.summary, read_text(Path(a.file), policy.max_bytes))
+    elif cmd == "verify":
+        changed = e.verify(uid, by, a.verdict == "pass", read_text(Path(a.proof), policy.max_bytes))
+    elif cmd == "review":
+        changed = e.review(uid, by, a.verdict == "pass", a.note)
+    elif cmd == "decide":
+        changed = e.decide(uid, by, a.choice, a.note, a.route, a.headline, a.value)
+    elif cmd == "read":
+        changed = e.mark_read(uid)
+    elif cmd == "reuse":
+        changed = e.reuse(uid, a.source, by, a.note)
+    elif cmd == "feedback":
+        changed = e.feedback(uid, a.ref, a.kind, amount(a.kind, a.amount), a.note)
+    elif cmd == "run":
+        result = batch(run(e, a.limit, a.tokens, a.minutes))
+        for t in store.tasks():
+            if highlighted(t, policy):
+                print(f"值得读 #{t['id']}  {headline(t)}")
+    elif cmd != "board":
+        raise ValueError("未知命令")
+    if changed:
+        print_task(changed)
+    path = export(store, policy, demo=(store.home / ".demo").is_file())
+    return panel(path, getattr(a, "open", False)) or result
+
+
+def main(argv=None):
+    a = parser().parse_args(argv)
+    try:
+        policy = Policy.load()
+        home = a.home.expanduser().resolve()
+        if a.cmd == "demo":
+            path, report = demo(home, policy)
+            code = batch(report)
+            return panel(path, a.open) or code
+        with Store(home) as store:
+            return dispatch(a, Engine(store, policy))
+    except (ValueError, OSError, sqlite3.Error, InvalidOperation) as exc:
+        print(f"未完成 · {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("已停止。已保存的阶段会保留，下一次 run 继续。", file=sys.stderr)
+        return 130

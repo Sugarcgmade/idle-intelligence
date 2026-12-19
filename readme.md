@@ -1,0 +1,75 @@
+# 闲置智能 · Idle Intelligence
+
+把空闲额度用在可以留下证据的问题上。你只需决定方向和是否对外发布，负责人负责立项、验收和终止。默认离线，不常驻，不读取账户余额，不替你付费或发布。
+
+**第一次用，双击 [看演示.cmd](看演示.cmd)**。它在隔离区跑通四条线，模拟审核，打开[演示看板](workspace/demo/reports/index.html)。演示中的金额、数据和意见不进入个人记录。
+
+**日常使用，双击 [打开闲置智能.cmd](打开闲置智能.cmd)**。它收取新材料，继续已立项的工作，然后打开[个人看板](workspace/reports/index.html)。点开任务可看验收条件和证据。只想看交付，就看右侧“值得你读”。页面是本地快照，更新后刷新即可。
+
+## 留给 Agent 的工作
+
+打开这个项目，把要解决的事告诉负责人即可。根目录的 [agent.md](agent.md) 和各业务线的操作手册会引导它查重、立项、执行、复核和归档。**有空闲额度时启动一次就够了**。未获立项的任务保留在候选池，缺少独立审查或 PI 时自动停在对应阶段。无需让模型为了清空队列而降低标准。
+
+也可以自己把材料放入 [workspace/inbox](workspace/inbox/)。直接放 Markdown 想法，或从下表取一份 JSON 换成你的数据。相同内容重复运行不会新建任务。
+
+| 方向 | 交给它什么 | 拿回什么 |
+| --- | --- | --- |
+| [悬赏](tracks/bounty/readme.md) | 金额、概率、工时、条款 | 保本概率、最高工时、预期净值 |
+| [开源](tracks/opensource/readme.md) | 本地 Git 仓库或文件清单 | 断链位置与候选补丁，保留原工作树 |
+| [研究](tracks/research/readme.md) | 同一批样本的配对指标 | 改善量、胜平负和精确符号检验 |
+| [洞见](tracks/insight/readme.md) | 非政治现象、材料、解释和反例 | 三句草稿和待核查来源 |
+
+## 在终端用
+
+需要 Python 3.11 或以上，Git 功能需要本机 Git。无须安装 Python 依赖。在项目根运行以下命令。
+
+```powershell
+python idle.py doctor
+python idle.py demo --open
+python idle.py run --open
+python idle.py next
+```
+
+| 目标 | 命令 |
+| --- | --- |
+| 查公开机会，每条线最多两项 | `python idle.py collect all --count 2` |
+| 只收科研候选 | `python idle.py collect research` |
+| 检查当前仓库 HEAD 中的文档 | `python idle.py scan .` |
+| 添加自由题 | `python idle.py add insight "为什么提效后仍然忙"` |
+| 本次只给 5 分钟预计注意力 | `python idle.py run --minutes 5` |
+| 查看任务及过程 | `python idle.py show 1` |
+| 暂停、恢复 | `python idle.py pause 1` / `python idle.py resume 1` |
+| 看高价值交付、标为已读 | `python idle.py inbox` / `python idle.py read 1` |
+| 查以前的失败或观察 | `python idle.py search "基线"` |
+| 看投入、收益与判断偏差 | `python idle.py stats` |
+| 查看全部命令和参数 | `python idle.py --help` / `python idle.py plan --help` |
+
+`collect` 主动查询公开源。悬赏和开源来自 GitHub Issues，科研默认从 OpenAlex 查红外小目标检测，洞见从 Hacker News 近七天的科技讨论初筛。只存线索与来源链接，不抓取正文或执行内容。标签不保证有奖金，关键词不能保证选题非政治，入选前必须核对。连接失败时已保存的记录仍可用。
+
+## 给简单任务分配模型
+
+任务处于“待交接”或“待独立审查”时，用 `python idle.py assist 1` 预览要发给 Step 5 的文字。已确认可分享且有免费额度时，`python idle.py assist 1 --send` 才会调用一次本机 dsh ACP。回复只可写入产物或独立意见，绝不代替终审。失败不切换到其他模型。dsh 可能保留会话，客户端拒绝授权请求，但无法约束外部程序自身的所有行为。不要发送私人内容。
+
+`--to neon` 和 `--to helium` 目前只生成手动交接文字。本机若没有可验证的返回通道，项目不会伪造调用或自动选择替代模型。
+
+## 如何判定成果
+
+1. PI 写下问题价值和可失败的验收条件。按预期价值 × 成功概率 × 方向权重，再除以 `1 + 预计分钟 / 5 + 预计 Token / 4000` 排队。先续作，再开新任务。
+2. 结构化材料走本地 Python 处理器。自由题生成交接单，实际执行者交回产物后，另一位验证者登记实测文件。独立审查者还要评估反例、真实性和局限。
+3. PI 终审。可以交付、提出一次新路线或记录原因后终止。复核失败不能交付。挽救会保存旧版本并清空旧审批。已交付和终止任务都留在库里。
+4. 终审可用 `--headline` 提炼结论、`--value` 重新评级。默认评级 4 或 5 的已交付结果进入未读区。反馈用唯一凭据去重，收入以实际到账为准。绩效仅按已登记的投入计算，未记录的 Token 与时间不当成零消耗。
+
+角色由本地操作人如实署名，系统检查署名分离和产物版本，不验证现实身份。程序复算不证明创新，人工上传的复核记录也不代表系统亲自重跑了外部实验。
+
+## 保存与恢复
+
+- 代码在项目 Git 仓库。没有自动 push、发 PR 或向外发布。
+- `python idle.py snapshot` 把交接单写入独立的本地 Git 历史，重复保存不制造空提交。用 `python idle.py history` 查看，或用 `git -C workspace/history show HEAD:task-0001.md` 阅读旧版。快照含私人内容，不要添加远端。
+- `python idle.py backup` 生成经完整性校验的 SQLite 副本。换机时把副本复制为**新空工作区**的 state.sqlite3，再用 `python idle.py --home 路径 board` 重建报告。原始 inbox 文件单独保管。
+- 关机或中断后再次运行 `run`，从最近保存的阶段继续。单步尚未完成时会重新计算该步。
+
+## 边界与维护
+
+[项目规则](CLAUDE.md) · [配置](config/readme.md) · [业务线](tracks/readme.md) · [工作区](workspace/readme.md) · [引擎](idle_intelligence/readme.md) · [测试](tests/readme.md)
+
+默认一次最多 4 个任务、一个执行者、30 分钟、预计 12,000 Token 和 20 分钟人工注意力。时间、磁盘和工作区上限在阶段之间检查。预计用量用于排队，不等于平台硬扣费限制。无 GPU 任务，无系统级 CPU 或内存强制配额。不运行定时任务，关闭窗口后没有服务继续消耗资源。

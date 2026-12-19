@@ -1,0 +1,28 @@
+# 一次运行的边界。每个阶段之间检查资源，不启动守护进程。
+[limits]
+batch = 4
+seconds = 1800
+workspace_mb = 10240
+min_free_mb = 512
+max_input_kb = 256
+max_attention_minutes = 20
+# 可按当次已知空闲量收紧。未上报的外部账户余额永远未知。
+planned_tokens = 12000
+extra_cost = 0
+parallelism = 1
+
+[lead]
+identities = ["codex", "owner"]
+highlight_value = 4
+
+[tracks]
+enabled = ["bounty", "opensource", "research", "insight"]
+[tracks.weights]
+bounty = 1.0
+opensource = 1.0
+research = 1.0
+insight = 1.0
+
+[roles]
+# 仅本地 Python 自动执行。外部模型只在单独授权后逐条交接。
+workers = ["step-5", "neon", "helium"]

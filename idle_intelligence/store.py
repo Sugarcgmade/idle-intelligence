@@ -1,0 +1,135 @@
+"""SQLite event log with version-checked writes and replay-safe feedback."""
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+
+from tracks.fields import require
+
+from .inputs import prepare_home
+from .policy import digest, encode
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS task (
+  id INTEGER PRIMARY KEY,
+  fingerprint TEXT NOT NULL UNIQUE,
+  revision INTEGER NOT NULL,
+  body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS event (
+  seq INTEGER PRIMARY KEY,
+  task INTEGER NOT NULL REFERENCES task(id),
+  revision INTEGER NOT NULL,
+  at TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  note TEXT NOT NULL,
+  detail TEXT NOT NULL,
+  UNIQUE(task, revision)
+);
+CREATE TABLE IF NOT EXISTS receipt (
+  ref TEXT PRIMARY KEY NOT NULL,
+  task INTEGER NOT NULL REFERENCES task(id),
+  kind TEXT NOT NULL,
+  amount INTEGER NOT NULL CHECK(amount >= 0),
+  note TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS receipt_task ON receipt(task);
+PRAGMA user_version = 1;
+"""
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class Store:
+    def __init__(self, home):
+        self.home = home
+        self.db = sqlite3.connect(prepare_home(home), timeout=8)
+        self.db.row_factory = sqlite3.Row
+        try:
+            self.db.execute("PRAGMA foreign_keys=ON")
+            version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            require(version in (0, 1), "状态库版本较新，请使用匹配的版本打开")
+            if not version:
+                self.db.executescript(SCHEMA)
+        except Exception:
+            self.db.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.db.close()
+
+    @staticmethod
+    def _task(row):
+        return dict(json.loads(row["body"]), id=row["id"], rev=row["revision"])
+
+    def get(self, uid):
+        row = self.db.execute("SELECT * FROM task WHERE id=?", (uid,)).fetchone()
+        require(row is not None, f"未找到任务 #{uid}，请运行 list 查看编号")
+        return self._task(row)
+
+    def tasks(self):
+        return [self._task(row) for row in self.db.execute("SELECT * FROM task ORDER BY id")]
+
+    def events(self, uid):
+        rows = self.db.execute("SELECT * FROM event WHERE task=? ORDER BY seq", (uid,))
+        return [dict(dict(r), detail=json.loads(r["detail"])) for r in rows]
+
+    def receipts(self):
+        return [dict(row) for row in self.db.execute("SELECT * FROM receipt ORDER BY rowid")]
+
+    def _record(self, uid, revision, at, by, action, note, detail):
+        self.db.execute("INSERT INTO event(task,revision,at,actor,action,note,detail) VALUES(?,?,?,?,?,?,?)",
+                        (uid, revision, at, by, action, note, encode(detail)))
+
+    def discover(self, spec, origin):
+        fingerprint = digest({k: spec[k] for k in ("track", "title", "brief", "data", "source")})
+        at = now()
+        task = dict(spec, stage="new", paused=False, rescues=0, created=at, updated=at,
+                    plan=None, result=None, proof=None, review=None, decision=None, read=False,
+                    executor=None, links=[], origin=origin)
+        with self.db:
+            cur = self.db.execute(
+                "INSERT INTO task(fingerprint,revision,body) VALUES(?,1,?) ON CONFLICT(fingerprint) DO NOTHING",
+                (fingerprint, encode(task)))
+            if cur.rowcount:
+                uid = cur.lastrowid
+                self._record(uid, 1, at, "system", "discovered", origin, {})
+                return uid, True
+            uid = self.db.execute("SELECT id FROM task WHERE fingerprint=?", (fingerprint,)).fetchone()[0]
+            return uid, False
+
+    def update(self, task, by, action, note, detail=None, receipt=None):
+        uid, rev = task["id"], task["rev"]
+        body = {k: v for k, v in task.items() if k not in ("id", "rev")}
+        body["updated"] = now()
+        with self.db:
+            if receipt:
+                ref, kind, amount = receipt
+                try:
+                    self.db.execute("INSERT INTO receipt VALUES (?,?,?,?,?)", (ref, uid, kind, amount, note))
+                except sqlite3.IntegrityError as exc:
+                    raise ValueError(f"凭据 {ref} 已登记，未重复计入") from exc
+            cur = self.db.execute("UPDATE task SET body=?, revision=revision+1 WHERE id=? AND revision=?",
+                                  (encode(body), uid, rev))
+            require(cur.rowcount == 1, "任务刚被更新，请重新查看最新状态后再操作")
+            self._record(uid, rev + 1, body["updated"], by, action, note, detail or {})
+        return self.get(uid)
+
+    def backup(self):
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        path = self.home / "backups" / f"state-{stamp}.sqlite3"
+        path.touch(exist_ok=False)
+        target = sqlite3.connect(path)
+        try:
+            self.db.backup(target)
+            require(target.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "备份完整性检查失败")
+            require(not target.execute("PRAGMA foreign_key_check").fetchall(), "备份关联检查失败")
+        finally:
+            target.close()
+        return path

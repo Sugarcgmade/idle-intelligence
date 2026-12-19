@@ -1,0 +1,13 @@
+{
+  "track": "bounty",
+  "title": "示例 · 值得花四小时修复导出故障吗",
+  "value": 4,
+  "data": {
+    "reward": 500,
+    "fee_rate": 0.1,
+    "hours": 4,
+    "hourly_value": 40,
+    "probability": 0.4,
+    "terms": "虚构案例。提交回归测试并在验收后一次性付款，尚未核实是否有竞争者。"
+  }
+}

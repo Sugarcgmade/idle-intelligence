@@ -1,0 +1,194 @@
+import sqlite3
+from dataclasses import replace
+from unittest.mock import patch
+
+from idle_intelligence.engine import Engine
+from idle_intelligence.metrics import metrics
+from idle_intelligence.reports import highlighted
+from idle_intelligence.scheduler import exclusive, ranked, run
+from idle_intelligence.store import Store
+from tests.support import Case
+
+
+class Workflow(Case):
+    def test_pi_only(self):
+        uid = self.new()
+        for key in ("step-5", "neon", "helium", "other", "python"):
+            with self.assertRaises(ValueError):
+                self.engine.plan(uid, key, "why", "criterion")
+        self.assertEqual(self.store.get(uid)["stage"], "new")
+        self.assertEqual(run(self.engine)["processed"], [])
+
+    def test_independent_then_pi(self):
+        uid = self.checked()
+        for actor in ("python", "system", "Codex"):
+            with self.assertRaises(ValueError):
+                self.engine.review(uid, actor, True, "valid")
+        for actor in ("codex", "step-5"):
+            with self.assertRaises(ValueError):
+                self.engine.decide(uid, actor, "deliver", "valid")
+        self.engine.review(uid, "peer", True, "weak external validity")
+        with self.assertRaises(ValueError):
+            self.engine.decide(uid, "peer", "deliver", "ok")
+        self.assertFalse(highlighted(self.store.get(uid), self.policy))
+        t = self.engine.decide(uid, "codex", "deliver", "within scope")
+        self.assertTrue(highlighted(t, self.policy))
+        self.assertFalse(highlighted(self.engine.mark_read(uid), self.policy))
+        with self.assertRaises(ValueError):
+            self.engine.decide(uid, "owner", "stop", "retry")
+
+    def test_interruption_between_work_and_check(self):
+        uid = self.ready()
+        submitted = self.engine.execute(self.store.get(uid))
+        with Store(self.home) as reopened:
+            engine = Engine(reopened, self.policy)
+            self.assertEqual(run(engine, tokens=0, minutes=0)["processed"], [uid])
+            self.assertEqual(reopened.get(uid)["result"], submitted["result"])
+            self.assertEqual(reopened.get(uid)["stage"], "review")
+        self.assertEqual(sum(e["action"] == "submitted" for e in self.store.events(uid)), 1)
+
+    def test_pause_repeated_resume(self):
+        uid = self.ready()
+        self.engine.pause(uid, True, "wait")
+        self.assertEqual(run(self.engine)["processed"], [])
+        self.assertEqual(self.engine.pause(uid, False, "go")["stage"], "ready")
+        with self.assertRaises(ValueError):
+            self.engine.pause(uid, False, "again")
+        self.assertEqual(run(self.engine)["processed"], [uid])
+        self.assertEqual(run(self.engine)["processed"], [])
+
+    def test_failed_proof_blocks_delivery(self):
+        raw = self.sample("insight")
+        raw["data"]["boundary"] = "a" * 160
+        raw["data"]["observation"] = "b" * 160
+        uid = self.checked(raw)
+        self.assertEqual(self.store.get(uid)["stage"], "decision")
+        with self.assertRaises(ValueError):
+            self.engine.decide(uid, "owner", "deliver", "invalid")
+        self.assertEqual(self.engine.decide(uid, "codex", "stop", "too long")["stage"], "closed")
+
+    def test_rescue_requires_new_work_and_fresh_proof(self):
+        uid = self.checked()
+        self.engine.review(uid, "outside", False, "weak baseline")
+        with self.assertRaises(ValueError):
+            self.engine.decide(uid, "codex", "deliver", "ignore")
+        with self.assertRaises(ValueError):
+            self.engine.decide(uid, "codex", "rescue", "again")
+        task = self.engine.decide(uid, "codex", "rescue", "try", "strong baseline")
+        self.assertIsNone(task["review"])
+        self.assertIsNone(task["proof"])
+        self.assertTrue(self.store.events(uid)[-1]["detail"]["previous"]["result"])
+        self.engine.pause(uid, True, "rest")
+        self.engine.pause(uid, False, "resume")
+        run(self.engine)
+        self.engine.submit(uid, "step-5", "answer", "work")
+        self.engine.verify(uid, "checker", False, "independent measurements")
+        with self.assertRaises(ValueError):
+            self.engine.decide(uid, "codex", "rescue", "second", "more")
+        self.engine.decide(uid, "codex", "stop", "negative result")
+        self.assertEqual(self.store.get(uid)["rescues"], 1)
+
+    def test_manual_work_separates_all_roles(self):
+        uid = self.ready({"track": "research", "title": "custom"})
+        run(self.engine)
+        with self.assertRaises(ValueError):
+            self.engine.submit(uid, "owner", "title", "answer")
+        self.engine.submit(uid, "step-5", "title", "answer")
+        self.assertEqual(run(self.engine)["processed"], [])
+        for by, text in (("Step-5", "tests"), ("verifier", "answer")):
+            with self.assertRaises(ValueError):
+                self.engine.verify(uid, by, True, text)
+        self.engine.verify(uid, "verifier", True, "tests")
+        for by in ("step-5", "verifier", "owner"):
+            with self.assertRaises(ValueError):
+                self.engine.review(uid, by, True, "opinion")
+        self.engine.review(uid, "neon", True, "counterargument")
+        self.assertEqual(self.engine.decide(uid, "codex", "deliver", "ok")["stage"], "delivered")
+
+    def test_wrong_artifact_digest(self):
+        uid = self.checked()
+        self.engine.review(uid, "peer", True, "valid")
+        t = self.store.get(uid)
+        t["result"]["body"] += " changed"
+        self.store.update(t, "system", "tampered", "test")
+        with self.assertRaises(ValueError):
+            self.engine.decide(uid, "codex", "deliver", "no")
+
+    def test_feedback_requires_real_delivery_and_unique_reference(self):
+        one = self.checked()
+        with self.assertRaises(ValueError):
+            self.engine.feedback(one, "sale", "income", 9, "not yet")
+        two = self.delivered(self.sample("bounty"))
+        self.engine.feedback(two, "sale", "income", 1234, "receipt")
+        count = len(self.store.events(two))
+        with Store(self.home) as second:
+            with self.assertRaises(ValueError):
+                Engine(second, self.policy).feedback(two, "Sale", "income", 888, "duplicate")
+        self.assertEqual(len(self.store.events(two)), count)
+        self.engine.feedback(two, "hours", "minutes", 30, "review")
+        self.engine.feedback(two, "tokens", "tokens", 5000, "worker")
+        m = metrics(self.store.tasks(), self.store.receipts())
+        self.assertEqual((m["实际到账"], m["交付 / 人时"], m["交付 / 万 Token"]), ("¥12.34", "2", "2"))
+
+    def test_outcome_and_knowledge_counts(self):
+        a = self.delivered(self.sample("opensource"))
+        b = self.delivered()
+        c = self.new(self.sample("insight"))
+        for uid, kind in [(a, "accepted"), (b, "replicated"), (b, "refuted"), (a, "overrated")]:
+            self.engine.feedback(uid, kind, kind, 0, "new evidence")
+        self.engine.reuse(c, b, "codex", "reused")
+        with self.assertRaises(ValueError):
+            self.engine.reuse(c, b, "codex", "duplicate")
+        with self.assertRaises(ValueError):
+            self.engine.feedback(b, "different", "accepted", 0, "wrong track")
+        m = metrics(self.store.tasks(), self.store.receipts())
+        self.assertEqual(m["开源采纳 / 已反馈"], "1/1")
+        self.assertEqual(m["研究复核成功 / 已反馈"], "0/1")
+        self.assertEqual((m["高估案例"], m["知识复用"]), (1, 1))
+
+    def test_concurrent_revision_rollback_includes_receipt(self):
+        uid = self.delivered()
+        stale = self.store.get(uid)
+        self.engine.note(uid, "owner", "concurrent")
+        with self.assertRaisesRegex(ValueError, "更新"):
+            self.store.update(stale, "owner", "feedback", "test", receipt=("r1", "income", 300))
+        self.assertEqual(self.store.receipts(), [])
+        self.assertEqual(self.store.events(uid)[-1]["note"], "concurrent")
+
+    def test_backup_matches_committed_state(self):
+        uid = self.delivered()
+        path = self.store.backup()
+        self.engine.mark_read(uid)
+        db = sqlite3.connect(path)
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        self.assertEqual(db.execute("SELECT revision FROM task").fetchone()[0], self.store.get(uid)["rev"] - 1)
+
+    def test_explicit_lock_rejects_second_batch(self):
+        with exclusive(self.home):
+            with self.assertRaisesRegex(ValueError, "已有批次"):
+                run(self.engine)
+        self.assertFalse(run(self.engine)["errors"])
+
+    def test_batch_bounds_priority_and_disabled_directions(self):
+        low = self.ready(dict(self.sample("insight"), value=1))
+        high = self.ready(dict(self.sample(), value=5, chance=1))
+        custom = self.ready({"track": "bounty", "title": "manual"})
+        self.assertEqual(ranked(self.store.tasks(), self.policy)[0]["id"], high)
+        with self.assertRaises(ValueError):
+            run(self.engine, limit=5)
+        self.assertEqual(run(self.engine, limit=1)["processed"], [high])
+        report = run(self.engine, tokens=0, minutes=0)
+        self.assertCountEqual(report["deferred"], [low, custom])
+        policy = replace(self.policy, enabled=("insight",))
+        report = run(Engine(self.store, policy))
+        self.assertEqual(report["processed"], [low])
+        self.assertEqual(report["deferred"], [custom])
+
+    def test_no_work_on_low_disk_or_timeout(self):
+        self.ready()
+        with patch("idle_intelligence.scheduler.headroom", return_value="low disk"):
+            self.assertEqual(run(self.engine)["stop"], "low disk")
+        with patch("idle_intelligence.scheduler.time.monotonic", side_effect=[0, 1900]):
+            self.assertIn("时间", run(self.engine)["stop"])
+        self.assertEqual(self.store.tasks()[0]["stage"], "ready")

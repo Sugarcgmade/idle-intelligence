@@ -1,0 +1,123 @@
+import itertools
+import json
+import math
+from unittest.mock import patch
+
+from idle_intelligence.discovery import candidates, endpoint
+from idle_intelligence.inputs import normalize
+from idle_intelligence.scheduler import run
+from tests.support import Case
+from tracks import MODULES, bounty, insight, opensource, research
+
+
+class Tracks(Case):
+    def test_all_recipes(self):
+        for name, module in MODULES.items():
+            data = normalize(self.sample(name), self.policy)["data"]
+            result = module.work(data)
+            self.assertTrue(module.check(data, result)[0], name)
+            self.assertGreater(len(result["summary"]), 3)
+
+    def test_balance_at_and_below_threshold(self):
+        data = self.sample("bounty")["data"]
+        result = bounty.work(data)
+        self.assertAlmostEqual(float(result["balance"]), 20)
+        self.assertAlmostEqual(float(result["threshold"]), 160 / 450)
+        result["balance"] = "9"
+        self.assertFalse(bounty.check(data, result)[0])
+        result = bounty.work(dict(data, hours=20))
+        self.assertIn("不保本", result["body"])
+        self.assertLess(float(result["balance"]), 0)
+
+    def test_invalid_probability_and_cost(self):
+        for key, value in (("hours", 0), ("hourly_value", -1), ("fee_rate", 1), ("probability", 1.01),
+                           ("fee_rate", float("nan")), ("hours", True)):
+            data = self.sample("bounty")["data"]
+            data[key] = value
+            with self.assertRaises(ValueError):
+                bounty.validate(data)
+
+    def test_exact_p_matches_exhaustive_small_samples(self):
+        source = self.sample()["data"]
+        for n in range(1, 10):
+            for k in range(n + 1):
+                data = dict(source, baseline=[0] * n, candidate=[1] * k + [-1] * (n - k),
+                            higher_is_better=True)
+                result = research.work(data)
+                tails = sum(abs(2 * sum(s) - n) >= abs(2 * k - n)
+                            for s in itertools.product([0, 1], repeat=n))
+                self.assertEqual(result["p"], tails / 2**n)
+                self.assertTrue(research.check(data, result)[0])
+
+    def test_ties_directions_and_bounds(self):
+        data = self.sample()["data"]
+        result = research.work(data)
+        self.assertEqual((result["wins"], result["losses"], result["p"]), (6, 1, 0.125))
+        self.assertEqual(research.work(dict(data, higher_is_better=True))["mean"], -result["mean"])
+        self.assertIsNone(research.work(dict(data, candidate=data["baseline"]))["p"])
+        for values in ([], [1, 2], [math.inf] * 8, [True] * 8, ["3"] * 8):
+            with self.assertRaises(ValueError):
+                research.validate(dict(data, candidate=values))
+
+    def test_insight_rejects_duplicates_politics_and_missing_facts(self):
+        data = self.sample("insight")["data"]
+        for change in ({"sources": []}, {"sources": [data["sources"][0]] * 2},
+                       {"nonpolitical": False}, {"mechanism": data["common"]}, {"boundary": " "}):
+            with self.assertRaises(ValueError):
+                insight.validate(dict(data, **change))
+
+    def test_repair_respects_fences_fragment_and_ambiguity(self):
+        data = {"files": ["a/readme.md", "b/reference.md", "c/x.md", "d/x.md"],
+                "documents": {"a/readme.md": "[one](reference.md?s=2#go) [two](x.md)\n"
+                              "~~~\n[example](gone.md)\n~~~\n"
+                              "![img](reference.md) [outside](https://example.org/guide.md)\n"}}
+        opensource.validate(data)
+        result = opensource.work(data)
+        self.assertEqual(result["checked"], 2)
+        self.assertEqual(result["findings"][0][-1], "../b/reference.md?s=2#go")
+        self.assertIsNone(result["findings"][1][-1])
+        self.assertTrue(opensource.check(data, result)[0])
+        result["patch"] = "unexpected"
+        self.assertFalse(opensource.check(data, result)[0])
+
+    def test_bad_paths_and_extra_fields(self):
+        for bad in ("../x", "a/../x", "/x", "C:/x", "x\nheader"):
+            raw = self.sample("opensource")
+            raw["data"]["files"].append(bad)
+            with self.assertRaises(ValueError):
+                self.new(raw)
+        for change in ({"command": "test"}, {"title": "a\nb"}, {"stage": "delivered"},
+                       {"track": "unknown"}, {"tokens": False}, {"value": 8}):
+            with self.assertRaises(ValueError):
+                self.new(dict(self.sample(), **change))
+
+    def test_inbox_dedupe_keeps_original_files_and_limits(self):
+        inbox = self.home / "inbox"
+        (inbox / "insight-one.md").write_text("# 观察\n记录", encoding="utf-8-sig")
+        (inbox / "sample.json").write_text(json.dumps(self.sample()), encoding="utf-8")
+        (inbox / "invalid.json").write_text('{"track":"a","track":"b"}', encoding="utf-8")
+        (inbox / "too-big.md").write_bytes(b"A" * (self.policy.max_bytes + 1))
+        (inbox / "script.py").write_text("raise RuntimeError()", encoding="utf-8")
+        with patch("idle_intelligence.discovery.fetch", side_effect=AssertionError):
+            first = run(self.engine)
+        self.assertEqual((len(first["added"]), len(first["errors"])), (2, 2))
+        self.assertEqual(run(self.engine)["added"], [])
+        self.assertEqual(len(list(inbox.iterdir())), 5)
+        self.assertEqual(self.store.tasks()[0]["track"], "insight")
+        self.assertFalse(self.engine.add(dict(self.sample(), value=1))[1])
+
+    def test_public_metadata_filtered_and_no_item_fetched(self):
+        records = [{"title": "Improve memory", "html_url": "https://github.com/r/r/issues/1", "state": "open"}]
+        self.assertEqual(len(candidates("opensource", 2, lambda _: {"items": records})), 1)
+        for change in ({"state": "closed"}, {"html_url": "http://localhost:9010"},
+                       {"assignees": ["a"]}, {"pull_request": {"id": 1}}):
+            changed = [dict(records[0], **change)]
+            self.assertEqual(candidates("bounty", 2, lambda _: {"items": changed}), [])
+        stories = [{"title": t, "objectID": "1"} for t in
+                   ("AI government policy", "elections and science", "other news", "Open source software")]
+        self.assertEqual(len(candidates("insight", 2, lambda _: {"hits": stories})), 1)
+        item = {"title": "work", "doi": "https://doi.org/10.1111/xyz", "is_retracted": True}
+        self.assertEqual(candidates("research", 2, lambda _: {"results": [item]}), [])
+        self.assertIn("title.search", endpoint("research", 2))
+        with self.assertRaises(ValueError):
+            candidates("bounty", 2, lambda _: {"other": 1})

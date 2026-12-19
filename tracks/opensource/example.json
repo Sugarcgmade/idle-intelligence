@@ -1,0 +1,8 @@
+{
+  "track": "opensource",
+  "title": "示例 · 修复快速入门的相对路径",
+  "data": {
+    "files": ["README.md", "docs/quickstart.md", "docs/reference.md"],
+    "documents": {"README.md": "请先读[入门](quickstart.md#setup)，再读[参考](docs/reference.md)。\n"}
+  }
+}

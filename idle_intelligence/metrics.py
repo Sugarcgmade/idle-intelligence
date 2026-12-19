@@ -1,0 +1,36 @@
+"""Outcomes, explicit denominators, and actual costs only."""
+
+
+def metrics(tasks, receipts):
+    done = {t["id"] for t in tasks if t["stage"] == "delivered"}
+    records = {(r["task"], r["kind"]): r for r in receipts}
+
+    def total(kind):
+        return sum(r["amount"] for r in receipts if r["kind"] == kind)
+
+    def ratio(track, yes, no):
+        relevant = {t["id"] for t in tasks if t["track"] == track and t["id"] in done}
+        outcomes = {}
+        for r in receipts:
+            if r["kind"] in (yes, no) and r["task"] in relevant:
+                outcomes[r["task"]] = r["kind"]
+        positive = sum(k == yes for k in outcomes.values())
+        return f"{positive}/{len(outcomes)}" if outcomes else "待反馈"
+
+    def efficiency(kind, scale):
+        effort = total(kind)
+        if not effort:
+            return "未记录"
+        return f"{len(done) * scale / effort:.3g}"
+
+    return {
+        "任务": len(tasks), "已交付": len(done), "已终止": sum(t["stage"] == "closed" for t in tasks),
+        "实际到账": f"¥{total('income') / 100:.2f}", "额外支出": f"¥{total('cost') / 100:.2f}",
+        "已记分钟": total("minutes"), "已记 Token": total("tokens"),
+        "交付 / 人时": efficiency("minutes", 60), "交付 / 万 Token": efficiency("tokens", 10000),
+        "开源采纳 / 已反馈": ratio("opensource", "accepted", "declined"),
+        "研究复核成功 / 已反馈": ratio("research", "replicated", "refuted"),
+        "高估案例": sum(k == "overrated" for _, k in records),
+        "漏判案例": sum(k == "missed" for _, k in records),
+        "知识复用": sum(len(t["links"]) for t in tasks),
+    }
