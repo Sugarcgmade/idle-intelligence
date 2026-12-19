@@ -4,6 +4,7 @@ batch = 4
 seconds = 1800
 workspace_mb = 10240
 min_free_mb = 512
+min_available_memory_mb = 1024
 max_input_kb = 256
 max_attention_minutes = 20
 # 可按当次已知空闲量收紧。未上报的外部账户余额永远未知。
@@ -26,3 +27,8 @@ insight = 1.0
 [roles]
 # 仅本地 Python 自动执行。外部模型只在单独授权后逐条交接。
 workers = ["step-5", "neon", "helium"]
+
+[discovery]
+# 只在显式调用 collect 时发给公开检索源。不要写私有项目名。
+research_topic = "infrared small target detection"
+opensource_language = "python"

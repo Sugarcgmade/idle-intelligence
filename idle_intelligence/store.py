@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from tracks.fields import require
 
@@ -40,7 +40,7 @@ PRAGMA user_version = 1;
 
 
 def now():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 class Store:
@@ -84,19 +84,40 @@ class Store:
         return [dict(row) for row in self.db.execute("SELECT * FROM receipt ORDER BY rowid")]
 
     def _record(self, uid, revision, at, by, action, note, detail):
-        self.db.execute("INSERT INTO event(task,revision,at,actor,action,note,detail) VALUES(?,?,?,?,?,?,?)",
-                        (uid, revision, at, by, action, note, encode(detail)))
+        self.db.execute(
+            "INSERT INTO event(task,revision,at,actor,action,note,detail) VALUES(?,?,?,?,?,?,?)",
+            (uid, revision, at, by, action, note, encode(detail)),
+        )
 
     def discover(self, spec, origin):
-        fingerprint = digest({k: spec[k] for k in ("track", "title", "brief", "data", "source")})
+        # Feed titles change. A stable external identifier still refers to one opportunity.
+        if origin == "公开发现" and spec["source"]:
+            fingerprint = digest([spec["track"], spec["source"].rstrip("/")])
+        else:
+            fingerprint = digest({k: spec[k] for k in ("track", "title", "brief", "data", "source")})
         at = now()
-        task = dict(spec, stage="new", paused=False, rescues=0, created=at, updated=at,
-                    plan=None, result=None, proof=None, review=None, decision=None, read=False,
-                    executor=None, links=[], origin=origin)
+        task = dict(
+            spec,
+            stage="new",
+            paused=False,
+            rescues=0,
+            created=at,
+            updated=at,
+            plan=None,
+            result=None,
+            proof=None,
+            review=None,
+            decision=None,
+            read=False,
+            executor=None,
+            links=[],
+            origin=origin,
+        )
         with self.db:
             cur = self.db.execute(
                 "INSERT INTO task(fingerprint,revision,body) VALUES(?,1,?) ON CONFLICT(fingerprint) DO NOTHING",
-                (fingerprint, encode(task)))
+                (fingerprint, encode(task)),
+            )
             if cur.rowcount:
                 uid = cur.lastrowid
                 self._record(uid, 1, at, "system", "discovered", origin, {})
@@ -115,14 +136,16 @@ class Store:
                     self.db.execute("INSERT INTO receipt VALUES (?,?,?,?,?)", (ref, uid, kind, amount, note))
                 except sqlite3.IntegrityError as exc:
                     raise ValueError(f"凭据 {ref} 已登记，未重复计入") from exc
-            cur = self.db.execute("UPDATE task SET body=?, revision=revision+1 WHERE id=? AND revision=?",
-                                  (encode(body), uid, rev))
+            cur = self.db.execute(
+                "UPDATE task SET body=?, revision=revision+1 WHERE id=? AND revision=?",
+                (encode(body), uid, rev),
+            )
             require(cur.rowcount == 1, "任务刚被更新，请重新查看最新状态后再操作")
             self._record(uid, rev + 1, body["updated"], by, action, note, detail or {})
         return self.get(uid)
 
     def backup(self):
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         path = self.home / "backups" / f"state-{stamp}.sqlite3"
         path.touch(exist_ok=False)
         target = sqlite3.connect(path)

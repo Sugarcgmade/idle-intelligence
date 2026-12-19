@@ -5,7 +5,7 @@ import sys
 from idle_intelligence.cli import amount
 from idle_intelligence.demo import demo
 from idle_intelligence.gitops import git, history_log, scan, snapshot
-from idle_intelligence.policy import Policy, ROOT
+from idle_intelligence.policy import ROOT, Policy
 from idle_intelligence.reports import dashboard, documents, export, markdown
 from idle_intelligence.store import Store
 from tests.support import Case
@@ -13,8 +13,13 @@ from tests.support import Case
 
 class Integration(Case):
     def cli(self, *args, expected=0):
-        proc = subprocess.run([sys.executable, str(ROOT / "idle.py"), "--home", str(self.home), *args],
-                              capture_output=True, cwd=self.base, encoding="utf-8", timeout=20)
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "idle.py"), "--home", str(self.home), *args],
+            capture_output=True,
+            cwd=self.base,
+            encoding="utf-8",
+            timeout=20,
+        )
         self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
         return proc.stdout if expected == 0 else proc.stderr
@@ -31,8 +36,12 @@ class Integration(Case):
         self.assertIn("¥0.00", self.cli("stats"))
         self.cli("feedback", "1", "income", "--ref", "demo", "--amount", "0.29", "--note", "test")
         self.assertIn("¥0.29", self.cli("stats"))
-        self.assertIn("已登记", self.cli("feedback", "1", "income", "--ref", "demo", "--amount", "0.29",
-                                       "--note", "test", expected=1))
+        self.assertIn(
+            "已登记",
+            self.cli(
+                "feedback", "1", "income", "--ref", "demo", "--amount", "0.29", "--note", "test", expected=1
+            ),
+        )
         self.assertIn("谨慎", self.cli("show", "1", "--json"))
         self.assertEqual(json.loads(self.cli("show", "1", "--json"))["task"]["stage"], "delivered")
         self.cli("read", "1")
@@ -111,18 +120,39 @@ class Integration(Case):
         self.assertEqual(len(history_log(self.store).splitlines()), 2)
         self.assertEqual(git(self.home / "history", "remote"), "")
 
+    def test_snapshot_keeps_local_changes(self):
+        self.new()
+        docs = documents(self.store, self.store.tasks())
+        snapshot(self.store, docs)
+        path = self.home / "history/task-0001.md"
+        path.write_text("personal edit", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "未提交"):
+            snapshot(self.store, docs)
+        self.assertEqual(path.read_text(encoding="utf-8"), "personal edit")
+
     def test_policy_fail_closed(self):
         text = (ROOT / "config/policy.toml").read_text(encoding="utf-8")
         path = self.base / "policy.toml"
-        for before, after in (("extra_cost = 0", "extra_cost = 1"), ("parallelism = 1", "parallelism = 2"),
-                              ('"owner"', '"neon"'), ("batch = 4", "batch = true")):
+        for before, after in (
+            ("extra_cost = 0", "extra_cost = 1"),
+            ("parallelism = 1", "parallelism = 2"),
+            ('"owner"', '"neon"'),
+            ("batch = 4", "batch = true"),
+        ):
             path.write_text(text.replace(before, after), encoding="utf-8")
             with self.assertRaises(ValueError):
                 Policy.load(path)
 
     def test_all_functional_directories_have_guides(self):
-        paths = [ROOT, ROOT / "tracks", ROOT / "workspace", ROOT / "config", ROOT / "idle_intelligence",
-                 ROOT / "tests", *[p.parent for p in (ROOT / "tracks").glob("*/example.json")]]
+        paths = [
+            ROOT,
+            ROOT / "tracks",
+            ROOT / "workspace",
+            ROOT / "config",
+            ROOT / "idle_intelligence",
+            ROOT / "tests",
+            *[p.parent for p in (ROOT / "tracks").glob("*/example.json")],
+        ]
         for directory in paths:
             for name in ("readme.md", "agent.md"):
                 self.assertTrue((directory / name).is_file(), f"{directory} missing {name}")

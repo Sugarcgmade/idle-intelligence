@@ -6,7 +6,7 @@ import uuid
 
 from idle_intelligence.engine import Engine
 from idle_intelligence.inputs import parse
-from idle_intelligence.policy import Policy, ROOT
+from idle_intelligence.policy import ROOT, Policy
 from idle_intelligence.store import Store
 
 

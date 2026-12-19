@@ -16,8 +16,10 @@ def string(value, name, limit=2000):
 
 
 def number(value, name, low=0, high=1_000_000_000):
-    require(type(value) in (float, int) and low <= value <= high and math.isfinite(value),
-            f"{name} 必须为 {low} 到 {high} 的有限数值")
+    require(
+        type(value) in (float, int) and low <= value <= high and math.isfinite(value),
+        f"{name} 必须为 {low} 到 {high} 的有限数值",
+    )
     return value
 
 

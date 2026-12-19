@@ -36,7 +36,9 @@ def demo(home, policy):
         for uid in ids:
             task = store.get(uid)
             if task["stage"] == "review":
-                engine.review(uid, "demo-reviewer", True, "模拟意见。只确认离线示例能运行，材料未经现实核实。")
+                engine.review(
+                    uid, "demo-reviewer", True, "模拟意见。只确认离线示例能运行，材料未经现实核实。"
+                )
             if store.get(uid)["stage"] == "decision" and store.get(uid)["review"]:
                 engine.decide(uid, "demo-pi", "deliver", "模拟终审。只用于体验工作流。")
         result["added"] = created_ids

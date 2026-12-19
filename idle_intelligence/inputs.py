@@ -58,11 +58,17 @@ def normalize(raw, policy):
         MODULES[track].validate(raw["data"])
     brief = string(raw["brief"], "brief", policy.max_bytes) if "brief" in raw else title
     source = string(raw["source"], "source", 1000) if "source" in raw else ""
-    task = dict(track=track, title=title, brief=brief, source=source, data=raw.get("data"),
-                value=integer(raw.get("value", 3), "value", 1, 5),
-                chance=number(raw.get("chance", 0.5), "chance", 0, 1),
-                attention=integer(raw.get("attention", 2), "attention", 0, 1440),
-                tokens=integer(raw.get("tokens", 0 if automated else 2000), "tokens", 0, 1000000))
+    task = dict(
+        track=track,
+        title=title,
+        brief=brief,
+        source=source,
+        data=raw.get("data"),
+        value=integer(raw.get("value", 3), "value", 1, 5),
+        chance=number(raw.get("chance", 0.5), "chance", 0, 1),
+        attention=integer(raw.get("attention", 2), "attention", 0, 1440),
+        tokens=integer(raw.get("tokens", 0 if automated else 2000), "tokens", 0, 1000000),
+    )
     require(len(encode(task).encode()) <= policy.max_bytes, "材料序列化后超过输入上限，请缩小范围")
     return task
 

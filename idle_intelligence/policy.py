@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,17 +36,27 @@ class Policy:
     enabled: tuple
     weights: dict
     workers: tuple
+    discovery: dict
 
     @classmethod
     def load(cls, path=ROOT / "config" / "policy.toml"):
         with path.open("rb") as stream:
             cfg = tomllib.load(stream)
-        keys(cfg, ("limits", "lead", "tracks", "roles"))
+        keys(cfg, ("limits", "lead", "tracks", "roles"), ("discovery",))
         limits, lead, tracks, roles = (cfg[x] for x in ("limits", "lead", "tracks", "roles"))
-        ranges = {"batch": (1, 100), "seconds": (1, 1800), "workspace_mb": (1, 10240),
-                  "min_free_mb": (0, 1048576), "max_input_kb": (1, 512),
-                  "max_attention_minutes": (0, 1440), "planned_tokens": (0, 1000000),
-                  "extra_cost": (0, 0), "parallelism": (1, 1)}
+        limits.setdefault("min_available_memory_mb", 1024)
+        ranges = {
+            "batch": (1, 100),
+            "seconds": (1, 1800),
+            "workspace_mb": (1, 10240),
+            "min_available_memory_mb": (0, 1048576),
+            "min_free_mb": (0, 1048576),
+            "max_input_kb": (1, 512),
+            "max_attention_minutes": (0, 1440),
+            "planned_tokens": (0, 1000000),
+            "extra_cost": (0, 0),
+            "parallelism": (1, 1),
+        }
         keys(limits, ranges)
         for name, bounds in ranges.items():
             integer(limits[name], name, *bounds)
@@ -53,19 +64,36 @@ class Policy:
         keys(roles, ("workers",))
         keys(tracks, ("enabled", "weights"))
         for group in [lead["identities"], roles["workers"], tracks["enabled"]]:
-            require(isinstance(group, list) and all(isinstance(i, str) for i in group),
-                    "角色和方向需使用文本列表")
+            require(
+                isinstance(group, list) and all(isinstance(i, str) for i in group), "角色和方向需使用文本列表"
+            )
         leaders = tuple(map(actor, lead["identities"]))
         workers = tuple(map(actor, roles["workers"]))
-        require(leaders and not set(leaders).intersection((*workers, "python", "system")),
-                "PI 必须独立于执行模型和系统")
+        require(
+            leaders and not set(leaders).intersection((*workers, "python", "system")),
+            "PI 必须独立于执行模型和系统",
+        )
         enabled = tuple(tracks["enabled"])
         require(set(enabled) <= MODULES.keys(), "enabled 含未知业务线")
         keys(tracks["weights"], MODULES)
         for track, weight in tracks["weights"].items():
             number(weight, track, 0.01, 10)
-        return cls(limits, leaders, integer(lead["highlight_value"], "highlight_value", 1, 5),
-                   enabled, tracks["weights"], workers)
+        discovery = cfg.get("discovery", {})
+        keys(discovery, (), ("research_topic", "opensource_language"))
+        for name in ("research_topic", "opensource_language"):
+            if name in discovery:
+                term = string(discovery[name], name, 120)
+                require(re.fullmatch(r"[\w.+# -]+", term), f"{name} 请使用简单的公开检索词")
+                discovery[name] = term
+        return cls(
+            limits,
+            leaders,
+            integer(lead["highlight_value"], "highlight_value", 1, 5),
+            enabled,
+            tracks["weights"],
+            workers,
+            discovery,
+        )
 
     def leader(self, name):
         identity = actor(name)
@@ -82,5 +110,4 @@ class Policy:
         return priority / (1 + task["attention"] / 5 + task["tokens"] / 4000)
 
     def fits(self, task, tokens, attention):
-        return (task["track"] in self.enabled and task["tokens"] <= tokens
-                and task["attention"] <= attention)
+        return task["track"] in self.enabled and task["tokens"] <= tokens and task["attention"] <= attention

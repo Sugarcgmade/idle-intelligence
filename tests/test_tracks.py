@@ -30,8 +30,14 @@ class Tracks(Case):
         self.assertLess(float(result["balance"]), 0)
 
     def test_invalid_probability_and_cost(self):
-        for key, value in (("hours", 0), ("hourly_value", -1), ("fee_rate", 1), ("probability", 1.01),
-                           ("fee_rate", float("nan")), ("hours", True)):
+        for key, value in (
+            ("hours", 0),
+            ("hourly_value", -1),
+            ("fee_rate", 1),
+            ("probability", 1.01),
+            ("fee_rate", float("nan")),
+            ("hours", True),
+        ):
             data = self.sample("bounty")["data"]
             data[key] = value
             with self.assertRaises(ValueError):
@@ -41,11 +47,13 @@ class Tracks(Case):
         source = self.sample()["data"]
         for n in range(1, 10):
             for k in range(n + 1):
-                data = dict(source, baseline=[0] * n, candidate=[1] * k + [-1] * (n - k),
-                            higher_is_better=True)
+                data = dict(
+                    source, baseline=[0] * n, candidate=[1] * k + [-1] * (n - k), higher_is_better=True
+                )
                 result = research.work(data)
-                tails = sum(abs(2 * sum(s) - n) >= abs(2 * k - n)
-                            for s in itertools.product([0, 1], repeat=n))
+                tails = sum(
+                    abs(2 * sum(s) - n) >= abs(2 * k - n) for s in itertools.product([0, 1], repeat=n)
+                )
                 self.assertEqual(result["p"], tails / 2**n)
                 self.assertTrue(research.check(data, result)[0])
 
@@ -61,16 +69,25 @@ class Tracks(Case):
 
     def test_insight_rejects_duplicates_politics_and_missing_facts(self):
         data = self.sample("insight")["data"]
-        for change in ({"sources": []}, {"sources": [data["sources"][0]] * 2},
-                       {"nonpolitical": False}, {"mechanism": data["common"]}, {"boundary": " "}):
+        for change in (
+            {"sources": []},
+            {"sources": [data["sources"][0]] * 2},
+            {"nonpolitical": False},
+            {"mechanism": data["common"]},
+            {"boundary": " "},
+        ):
             with self.assertRaises(ValueError):
                 insight.validate(dict(data, **change))
 
     def test_repair_respects_fences_fragment_and_ambiguity(self):
-        data = {"files": ["a/readme.md", "b/reference.md", "c/x.md", "d/x.md"],
-                "documents": {"a/readme.md": "[one](reference.md?s=2#go) [two](x.md)\n"
-                              "~~~\n[example](gone.md)\n~~~\n"
-                              "![img](reference.md) [outside](https://example.org/guide.md)\n"}}
+        data = {
+            "files": ["a/readme.md", "b/reference.md", "c/x.md", "d/x.md"],
+            "documents": {
+                "a/readme.md": "[one](reference.md?s=2#go) [two](x.md)\n"
+                "~~~\n[example](gone.md)\n~~~\n"
+                "![img](reference.md) [outside](https://example.org/guide.md)\n"
+            },
+        }
         opensource.validate(data)
         result = opensource.work(data)
         self.assertEqual(result["checked"], 2)
@@ -86,8 +103,14 @@ class Tracks(Case):
             raw["data"]["files"].append(bad)
             with self.assertRaises(ValueError):
                 self.new(raw)
-        for change in ({"command": "test"}, {"title": "a\nb"}, {"stage": "delivered"},
-                       {"track": "unknown"}, {"tokens": False}, {"value": 8}):
+        for change in (
+            {"command": "test"},
+            {"title": "a\nb"},
+            {"stage": "delivered"},
+            {"track": "unknown"},
+            {"tokens": False},
+            {"value": 8},
+        ):
             with self.assertRaises(ValueError):
                 self.new(dict(self.sample(), **change))
 
@@ -107,17 +130,33 @@ class Tracks(Case):
         self.assertFalse(self.engine.add(dict(self.sample(), value=1))[1])
 
     def test_public_metadata_filtered_and_no_item_fetched(self):
-        records = [{"title": "Improve memory", "html_url": "https://github.com/r/r/issues/1", "state": "open"}]
+        records = [
+            {"title": "Improve memory", "html_url": "https://github.com/r/r/issues/1", "state": "open"}
+        ]
         self.assertEqual(len(candidates("opensource", 2, lambda _: {"items": records})), 1)
-        for change in ({"state": "closed"}, {"html_url": "http://localhost:9010"},
-                       {"assignees": ["a"]}, {"pull_request": {"id": 1}}):
+        for change in (
+            {"state": "closed"},
+            {"html_url": "http://localhost:9010"},
+            {"assignees": ["a"]},
+            {"pull_request": {"id": 1}},
+        ):
             changed = [dict(records[0], **change)]
-            self.assertEqual(candidates("bounty", 2, lambda _: {"items": changed}), [])
-        stories = [{"title": t, "objectID": "1"} for t in
-                   ("AI government policy", "elections and science", "other news", "Open source software")]
+            self.assertEqual(candidates("bounty", 2, lambda _, items=changed: {"items": items}), [])
+        stories = [
+            {"title": t, "objectID": "1"}
+            for t in ("AI government policy", "elections and science", "other news", "Open source software")
+        ]
         self.assertEqual(len(candidates("insight", 2, lambda _: {"hits": stories})), 1)
         item = {"title": "work", "doi": "https://doi.org/10.1111/xyz", "is_retracted": True}
         self.assertEqual(candidates("research", 2, lambda _: {"results": [item]}), [])
         self.assertIn("title.search", endpoint("research", 2))
         with self.assertRaises(ValueError):
             candidates("bounty", 2, lambda _: {"other": 1})
+
+    def test_feed_settings_and_title_change(self):
+        self.assertIn("robotics", endpoint("research", 1, research_topic="robotics"))
+        self.assertIn("language%3Arust", endpoint("opensource", 1, opensource_language="rust"))
+        spec = {"title": "initial", "source": "https://github.com/r/r/issues/1", "track": "opensource"}
+        uid, created = self.engine.add(spec, "公开发现")
+        self.assertTrue(created)
+        self.assertEqual(self.engine.add(dict(spec, title="edited"), "公开发现"), (uid, False))

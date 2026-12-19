@@ -31,8 +31,13 @@ def work(data):
         + ("即使成功也不保本。" if threshold > 1 else "请先核实是否有人已认领。")
         + f"\n\n条款记录\n\n{data['terms']}\n\n仅用于筛选。尚未接单，未计入到账。"
     )
-    return {"summary": summary, "body": body, "balance": str(balance), "threshold": str(threshold),
-            "hours_limit": str(limit)}
+    return {
+        "summary": summary,
+        "body": body,
+        "balance": str(balance),
+        "threshold": str(threshold),
+        "hours_limit": str(limit),
+    }
 
 
 def check(data, result):
@@ -45,4 +50,6 @@ def check(data, result):
         (float(result["threshold"]) * net, h * v),
         (float(result["hours_limit"]) * v, net * p),
     ]
-    return all(isclose(a, b, rel_tol=1e-8, abs_tol=1e-5) for a, b in tests), "反算净值、保本概率和工时上限，概率与付款条件待核实。"
+    return all(
+        isclose(a, b, rel_tol=1e-8, abs_tol=1e-5) for a, b in tests
+    ), "反算净值、保本概率和工时上限，概率与付款条件待核实。"

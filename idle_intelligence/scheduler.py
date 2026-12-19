@@ -25,9 +25,11 @@ def exclusive(home, name="run"):
         try:
             if os.name == "nt":
                 import msvcrt
+
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
+
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             raise ValueError("已有批次在处理这个工作区，请稍后重试") from exc
@@ -41,8 +43,39 @@ def exclusive(home, name="run"):
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
 
+def available_memory_mb():
+    """Available physical memory, or unknown on an unsupported platform."""
+    if os.name == "nt":
+        import ctypes
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [
+                ("length", ctypes.c_uint32),
+                ("load", ctypes.c_uint32),
+                ("total", ctypes.c_uint64),
+                ("available", ctypes.c_uint64),
+                ("rest", ctypes.c_uint64 * 5),
+            ]
+
+        state = MemoryStatus()
+        state.length = ctypes.sizeof(state)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(state)):
+            return state.available // 1024**2
+    else:
+        try:
+            for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) // 1024
+        except (OSError, ValueError, IndexError):
+            return None
+    return None
+
+
 def headroom(home, limits):
     mb = 1024**2
+    memory = available_memory_mb()
+    if memory is not None and memory < limits["min_available_memory_mb"]:
+        return f"可用内存仅 {memory} MB，稍后运行 run 继续"
     if shutil.disk_usage(home).free < limits["min_free_mb"] * mb:
         return "磁盘余量不足，请腾出空间后继续"
     size = 0
@@ -68,9 +101,15 @@ def run(engine, limit=None, tokens=None, minutes=None):
     store, policy = engine.store, engine.policy
     limits = policy.limits
     cap = integer(limit if limit is not None else limits["batch"], "批次", 1, limits["batch"])
-    tokens = integer(limits["planned_tokens"] if tokens is None else tokens, "预计 Token", 0, limits["planned_tokens"])
-    minutes = integer(limits["max_attention_minutes"] if minutes is None else minutes,
-                      "预计注意力", 0, limits["max_attention_minutes"])
+    tokens = integer(
+        limits["planned_tokens"] if tokens is None else tokens, "预计 Token", 0, limits["planned_tokens"]
+    )
+    minutes = integer(
+        limits["max_attention_minutes"] if minutes is None else minutes,
+        "预计注意力",
+        0,
+        limits["max_attention_minutes"],
+    )
     end = time.monotonic() + limits["seconds"]
     report = {"added": [], "processed": [], "deferred": [], "errors": [], "stop": ""}
 
@@ -100,7 +139,7 @@ def run(engine, limit=None, tokens=None, minutes=None):
             except (ValueError, OSError) as exc:
                 report["errors"].append(f"{path.name} · {exc}")
         for task in ranked(store.tasks(), policy):
-            if len(report["processed"]) >= cap or stop():
+            if len(report["processed"]) >= cap:
                 break
             if task["stage"] not in ("checking", "ready"):
                 continue
@@ -109,11 +148,14 @@ def run(engine, limit=None, tokens=None, minutes=None):
                 continue
             if task["stage"] == "checking" and task["data"] is None:
                 continue
+            if task["stage"] == "ready" and not policy.fits(task, tokens, minutes):
+                report["deferred"].append(task["id"])
+                continue
+            # Never walk the workspace once per idle candidate or deferred task.
+            if stop():
+                break
             try:
                 if task["stage"] == "ready":
-                    if not policy.fits(task, tokens, minutes):
-                        report["deferred"].append(task["id"])
-                        continue
                     task = engine.execute(task)
                     tokens -= task["tokens"]
                     minutes -= task["attention"]

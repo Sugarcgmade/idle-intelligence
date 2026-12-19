@@ -22,14 +22,17 @@ from .inputs import parse, read_text
 from .metrics import metrics
 from .policy import DEFAULT_HOME, Policy, encode
 from .reports import documents, export, headline, highlighted, markdown
-from .scheduler import ranked, run
+from .scheduler import available_memory_mb, ranked, run
 from .store import Store
 from .worker import assist
 
 
 def parser():
-    p = argparse.ArgumentParser(prog="python idle.py", description="闲置智能 · 本地任务、证据与交付",
-                                epilog="不带参数查看下一步。首次体验可运行 python idle.py demo --open。")
+    p = argparse.ArgumentParser(
+        prog="python idle.py",
+        description="闲置智能 · 本地任务、证据与交付",
+        epilog="不带参数查看下一步。首次体验可运行 python idle.py demo --open。",
+    )
     p.add_argument("--home", type=Path, default=DEFAULT_HOME, help="独立工作区目录，放在子命令之前")
     p.add_argument("--version", action="version", version=__version__)
     cmds = p.add_subparsers(dest="cmd", title="可用命令", metavar="命令")
@@ -102,8 +105,21 @@ def parser():
     c.add_argument("source", type=int, help="来源任务编号")
     c.add_argument("--note", required=True)
     c = command("feedback", "登记实际反馈，凭据编号全库唯一", uid=True)
-    c.add_argument("kind", choices=("income", "cost", "tokens", "minutes", "accepted", "declined",
-                                    "replicated", "refuted", "overrated", "missed"))
+    c.add_argument(
+        "kind",
+        choices=(
+            "income",
+            "cost",
+            "tokens",
+            "minutes",
+            "accepted",
+            "declined",
+            "replicated",
+            "refuted",
+            "overrated",
+            "missed",
+        ),
+    )
     c.add_argument("--ref", required=True, help="唯一凭据编号，勿填机密")
     c.add_argument("--amount", help="金额单位为元，支持两位小数，分钟与 Token 为整数")
     c.add_argument("--note", required=True)
@@ -131,16 +147,17 @@ def print_task(t):
 
 def panel(path, should_open):
     print(f"看板  {path}")
-    if should_open:
-        if not webbrowser.open(path.as_uri()):
-            print("浏览器未启动，请打开上方文件。", file=sys.stderr)
-            return 1
+    if should_open and not webbrowser.open(path.as_uri()):
+        print("浏览器未启动，请打开上方文件。", file=sys.stderr)
+        return 1
     return 0
 
 
 def batch(result):
-    print(f"新增 {len(result['added'])} 项，处理 {len(result['processed'])} 项，"
-          f"受预算或方向限制 {len(result['deferred'])} 项。")
+    print(
+        f"新增 {len(result['added'])} 项，处理 {len(result['processed'])} 项，"
+        f"受预算或方向限制 {len(result['deferred'])} 项。"
+    )
     if result["deferred"]:
         print("暂缓任务", *result["deferred"])
     if result["stop"]:
@@ -157,7 +174,7 @@ def collect(args, engine):
     for track in tracks:
         require(track in enabled, "此方向已停用")
         try:
-            items = candidates(track, args.count)
+            items = candidates(track, args.count, **engine.policy.discovery)
             added = sum(engine.add(item, "公开发现")[1] for item in items)
             print(f"{LABELS[track]}  获取 {len(items)} 条，新增 {added} 项待筛选")
         except (OSError, URLError, ValueError) as exc:
@@ -186,12 +203,26 @@ def dispatch(a, e):
             if cmd == "inbox":
                 print("      ", headline(task))
         if not tasks:
-            print("没有匹配的任务。" if cmd != "next" else "暂无待办。放入材料后运行 run，或用 demo --open 体验。")
+            print(
+                "没有匹配的任务。"
+                if cmd != "next"
+                else "暂无待办。放入材料后运行 run，或用 demo --open 体验。"
+            )
         return 0
     elif cmd == "doctor":
-        print("Python", sys.version.split()[0], "· SQLite", sqlite3.sqlite_version, "· Git", shutil.which("git") or "未安装")
+        print(
+            "Python",
+            sys.version.split()[0],
+            "· SQLite",
+            sqlite3.sqlite_version,
+            "· Git",
+            shutil.which("git") or "未安装",
+        )
         print("工作区", store.home)
         print("完整性", store.db.execute("PRAGMA quick_check").fetchone()[0])
+        memory = available_memory_mb()
+        print("可用内存", f"{memory} MB" if memory is not None else "当前系统无法读取")
+        print("公开检索", encode(policy.discovery))
         print("PI", *policy.leaders, "· 交接角色", *policy.workers)
         print("dsh", shutil.which("dsh") or "未发现", "· agy", shutil.which("agy") or "未发现")
         print("命令存在不代表已授权或有余额。默认不调用外部模型。")
@@ -253,7 +284,11 @@ def dispatch(a, e):
     elif cmd == "feedback":
         changed = e.feedback(uid, a.ref, a.kind, amount(a.kind, a.amount), a.note)
     elif cmd == "run":
-        result = batch(run(e, a.limit, a.tokens, a.minutes))
+        report = run(e, a.limit, a.tokens, a.minutes)
+        result = batch(report)
+        if report["stop"]:
+            print("已保留检查点，资源恢复后再次运行即可刷新看板。")
+            return result
         for t in store.tasks():
             if highlighted(t, policy):
                 print(f"值得读 #{t['id']}  {headline(t)}")

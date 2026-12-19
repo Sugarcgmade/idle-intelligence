@@ -24,10 +24,15 @@ def metrics(tasks, receipts):
         return f"{len(done) * scale / effort:.3g}"
 
     return {
-        "任务": len(tasks), "已交付": len(done), "已终止": sum(t["stage"] == "closed" for t in tasks),
-        "实际到账": f"¥{total('income') / 100:.2f}", "额外支出": f"¥{total('cost') / 100:.2f}",
-        "已记分钟": total("minutes"), "已记 Token": total("tokens"),
-        "交付 / 人时": efficiency("minutes", 60), "交付 / 万 Token": efficiency("tokens", 10000),
+        "任务": len(tasks),
+        "已交付": len(done),
+        "已终止": sum(t["stage"] == "closed" for t in tasks),
+        "实际到账": f"¥{total('income') / 100:.2f}",
+        "额外支出": f"¥{total('cost') / 100:.2f}",
+        "已记分钟": total("minutes"),
+        "已记 Token": total("tokens"),
+        "交付 / 人时": efficiency("minutes", 60),
+        "交付 / 万 Token": efficiency("tokens", 10000),
         "开源采纳 / 已反馈": ratio("opensource", "accepted", "declined"),
         "研究复核成功 / 已反馈": ratio("research", "replicated", "refuted"),
         "高估案例": sum(k == "overrated" for _, k in records),

@@ -6,13 +6,27 @@ from tracks.fields import integer, require, string
 from .inputs import normalize
 from .policy import actor, digest
 
-STAGES = {"new": "待立项", "ready": "待执行", "working": "待交接", "checking": "待验证",
-          "review": "待独立审查", "decision": "待终审", "delivered": "已交付", "closed": "已终止"}
+STAGES = {
+    "new": "待立项",
+    "ready": "待执行",
+    "working": "待交接",
+    "checking": "待验证",
+    "review": "待独立审查",
+    "decision": "待终审",
+    "delivered": "已交付",
+    "closed": "已终止",
+}
 TERMINAL = {"delivered", "closed"}
-ACTIONS = {"new": "负责人写明选题价值和验收条件", "ready": "运行 run 执行下一批",
-           "working": "执行者用 submit 交回产物", "checking": "验证产物与证据",
-           "review": "独立审查人给出反例和判断", "decision": "负责人终审，决定交付、挽救或终止",
-           "delivered": "结果已归档，可登记使用反馈", "closed": "失败经验已保留"}
+ACTIONS = {
+    "new": "负责人写明选题价值和验收条件",
+    "ready": "运行 run 执行下一批",
+    "working": "执行者用 submit 交回产物",
+    "checking": "验证产物与证据",
+    "review": "独立审查人给出反例和判断",
+    "decision": "负责人终审，决定交付、挽救或终止",
+    "delivered": "结果已归档，可登记使用反馈",
+    "closed": "失败经验已保留",
+}
 
 
 def status(task):
@@ -86,14 +100,18 @@ class Engine:
         require(expected is None or task["rev"] == expected, "交接期间任务已更新，原回答未写入")
         at(task, "working")
         by = self._independent(by)
-        result = {"summary": string(summary, "结论", 300),
-                  "body": string(body, "产物", self.policy.max_bytes)}
+        result = {
+            "summary": string(summary, "结论", 300),
+            "body": string(body, "产物", self.policy.max_bytes),
+        }
         return self._submit(task, by, result)
 
     def _independent(self, by, *excluded):
         by = actor(by)
-        require(by not in (*self.policy.leaders, "system", "python", *excluded),
-                "请使用独立角色，PI、执行者、验证者和审查人不得相互代签")
+        require(
+            by not in (*self.policy.leaders, "system", "python", *excluded),
+            "请使用独立角色，PI、执行者、验证者和审查人不得相互代签",
+        )
         return by
 
     def check(self, task):
@@ -124,8 +142,9 @@ class Engine:
         by = self._independent(by, task["executor"], task["proof"]["by"])
         require(type(ok) is bool, "审查需明确通过或拒绝")
         require(task["proof"]["digest"] == digest(task["result"]), "产物发生变化，不能沿用旧验证")
-        task["review"] = dict(by=by, passed=ok, note=string(note, "反例与审查意见", 6000),
-                              digest=digest(task["result"]))
+        task["review"] = dict(
+            by=by, passed=ok, note=string(note, "反例与审查意见", 6000), digest=digest(task["result"])
+        )
         task["stage"] = "decision"
         return self.store.update(task, by, "approved" if ok else "rejected", task["review"]["note"])
 
@@ -143,8 +162,10 @@ class Engine:
             at(task, "decision")
         if choice == "deliver":
             for check in (task["proof"], task["review"]):
-                require(check and check["passed"] and check["digest"] == digest(task["result"]),
-                        "证据或独立审查未通过，不能交付")
+                require(
+                    check and check["passed"] and check["digest"] == digest(task["result"]),
+                    "证据或独立审查未通过，不能交付",
+                )
             task["stage"] = "delivered"
         if choice == "rescue":
             require(task["rescues"] == 0, "挽救机会已用完，请记录结论并终止")
@@ -152,13 +173,22 @@ class Engine:
             previous = {k: task[k] for k in ("result", "executor", "proof", "review", "data", "plan")}
             task["plan"] = dict(task["plan"], rescue=route)
             # Return as an explicit handoff, never rerun the identical failed recipe.
-            task.update(stage="ready", rescues=1, result=None, executor=None, proof=None,
-                        review=None, data=None, tokens=max(1, task["tokens"] or 2000))
+            task.update(
+                stage="ready",
+                rescues=1,
+                result=None,
+                executor=None,
+                proof=None,
+                review=None,
+                data=None,
+                tokens=max(1, task["tokens"] or 2000),
+            )
             return self.store.update(task, by, "rescued", note, {"route": route, "previous": previous})
         task["decision"] = {"by": by, "note": note, "choice": choice}
         if choice == "deliver":
-            task["decision"]["headline"] = (task["result"]["summary"] if headline is None
-                                            else string(headline, "交付摘要", 300))
+            task["decision"]["headline"] = (
+                task["result"]["summary"] if headline is None else string(headline, "交付摘要", 300)
+            )
             task["decision"]["value"] = task["value"] if value is None else integer(value, "评级", 1, 5)
         return self.store.update(task, by, choice, note, task["decision"])
 
@@ -187,5 +217,6 @@ class Engine:
             require(task["stage"] in TERMINAL, "请在归档后记录判断偏差")
         if kind == "income":
             require(amount > 0, "到账金额须为正")
-        return self.store.update(task, "owner", "feedback", note, {"ref": ref, "kind": kind, "amount": amount},
-                                 (ref, kind, amount))
+        return self.store.update(
+            task, "owner", "feedback", note, {"ref": ref, "kind": kind, "amount": amount}, (ref, kind, amount)
+        )

@@ -121,9 +121,8 @@ class Workflow(Case):
         two = self.delivered(self.sample("bounty"))
         self.engine.feedback(two, "sale", "income", 1234, "receipt")
         count = len(self.store.events(two))
-        with Store(self.home) as second:
-            with self.assertRaises(ValueError):
-                Engine(second, self.policy).feedback(two, "Sale", "income", 888, "duplicate")
+        with Store(self.home) as second, self.assertRaises(ValueError):
+            Engine(second, self.policy).feedback(two, "Sale", "income", 888, "duplicate")
         self.assertEqual(len(self.store.events(two)), count)
         self.engine.feedback(two, "hours", "minutes", 30, "review")
         self.engine.feedback(two, "tokens", "tokens", 5000, "worker")
@@ -162,12 +161,13 @@ class Workflow(Case):
         db = sqlite3.connect(path)
         self.addCleanup(db.close)
         self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
-        self.assertEqual(db.execute("SELECT revision FROM task").fetchone()[0], self.store.get(uid)["rev"] - 1)
+        self.assertEqual(
+            db.execute("SELECT revision FROM task").fetchone()[0], self.store.get(uid)["rev"] - 1
+        )
 
     def test_explicit_lock_rejects_second_batch(self):
-        with exclusive(self.home):
-            with self.assertRaisesRegex(ValueError, "已有批次"):
-                run(self.engine)
+        with exclusive(self.home), self.assertRaisesRegex(ValueError, "已有批次"):
+            run(self.engine)
         self.assertFalse(run(self.engine)["errors"])
 
     def test_batch_bounds_priority_and_disabled_directions(self):
@@ -192,3 +192,20 @@ class Workflow(Case):
         with patch("idle_intelligence.scheduler.time.monotonic", side_effect=[0, 1900]):
             self.assertIn("时间", run(self.engine)["stop"])
         self.assertEqual(self.store.tasks()[0]["stage"], "ready")
+
+    def test_empty_batch_checks_resources_once_regardless_of_backlog(self):
+        for i in range(25):
+            self.new({"track": "insight", "title": f"candidate {i}"})
+        self.ready()
+        with patch("idle_intelligence.scheduler.headroom", return_value=None) as probe:
+            report = run(self.engine, minutes=0)
+        self.assertEqual(report["processed"], [])
+        probe.assert_called_once()
+
+    def test_low_memory_preserves_checkpoint(self):
+        uid = self.ready()
+        with patch("idle_intelligence.scheduler.available_memory_mb", return_value=32):
+            self.assertIn("可用内存", run(self.engine)["stop"])
+        self.assertEqual(self.store.get(uid)["stage"], "ready")
+        with patch("idle_intelligence.scheduler.available_memory_mb", return_value=4096):
+            self.assertEqual(run(self.engine)["processed"], [uid])
