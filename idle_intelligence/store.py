@@ -114,6 +114,15 @@ class Store:
             origin=origin,
         )
         with self.db:
+            if origin == "公开发现" and spec["source"]:
+                # A manually screened link can reappear in a later feed.
+                existing = self.db.execute(
+                    "SELECT id FROM task WHERE json_extract(body,'$.track') = ? "
+                    "AND rtrim(json_extract(body,'$.source'),'/') = ? ORDER BY id LIMIT 1",
+                    (spec["track"], spec["source"].rstrip("/")),
+                ).fetchone()
+                if existing:
+                    return existing["id"], False
             cur = self.db.execute(
                 "INSERT INTO task(fingerprint,revision,body) VALUES(?,1,?) ON CONFLICT(fingerprint) DO NOTHING",
                 (fingerprint, encode(task)),

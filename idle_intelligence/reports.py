@@ -12,6 +12,7 @@ from tracks import LABELS
 from .engine import TERMINAL, next_action, status
 from .metrics import metrics
 from .policy import encode
+from .rounds import latest_round, round_key
 from .scheduler import exclusive
 
 HERE = Path(__file__).parent
@@ -80,7 +81,7 @@ def detail(title, value):
     return f"<h4>{title}</h4><p>{escape(value)}</p>"
 
 
-def row(t):
+def row(t, notes=()):
     uid, stage = t["id"], t["stage"]
     group = "paused" if t["paused"] else (stage if stage in TERMINAL else "active")
     step = 0 if stage == "closed" else STEPS.index(stage) + 1
@@ -105,6 +106,8 @@ def row(t):
         body += detail("独立审查 · " + escape(t["review"]["by"]), t["review"]["note"][:1600])
     if t["decision"]:
         body += detail("终审依据", t["decision"]["note"])
+    if notes:
+        body += detail("最近补充", "\n\n".join(notes[-2:])[:1600])
     return f"""<details class="entry" id="t{uid}" data-track="{t["track"]}" data-state="{group}">
     <summary><span class="num">{uid:04}</span><span class="kind">{LABELS[t["track"]]}</span>
     <span class="topic"><strong>{escape(t["title"])}</strong><small>{escape(lead)}</small></span>
@@ -113,7 +116,7 @@ def row(t):
     <div class="body">{body}<a href="task-{uid:04}.md">完整交接单（Markdown）</a></div></details>"""
 
 
-def dashboard(tasks, policy, receipts, demo=False):
+def dashboard(tasks, policy, receipts, demo=False, round_name=None, notes=None):
     m = metrics(tasks, receipts)
     news = [t for t in tasks if highlighted(t, policy)]
     news.sort(key=lambda t: t["updated"], reverse=True)
@@ -131,7 +134,7 @@ def dashboard(tasks, policy, receipts, demo=False):
     )
     summary = "".join(f"<dt>{key}</dt><dd>{value}</dd>" for key, value in m.items())
     ordered = sorted(tasks, key=lambda t: (t["stage"] in TERMINAL, t["paused"], -t["id"]))
-    entries = "".join(row(t) for t in ordered)
+    entries = "".join(row(t, (notes or {}).get(t["id"])) for t in ordered)
     empty = (
         (
             '<div class="empty"><h3>先收下一条想法</h3><p>把 Markdown 或 JSON 放进 '
@@ -143,10 +146,17 @@ def dashboard(tasks, policy, receipts, demo=False):
     )
     title = "演示工作区" if demo else "本地工作区"
     banner = '<div class="banner">演示数据与模拟审核仅用于验证流程，不计入真实工作区。</div>' if demo else ""
+    round_link = ""
+    if not demo and round_name and round_key(round_name):
+        round_link = (
+            f'<a class="round-link" href="../rounds/{round_name}/index.html">'
+            f"本轮报告 <span>{round_name} →</span></a>"
+        )
     template = Template((HERE / "dashboard.html").read_text(encoding="utf-8"))
     return template.substitute(
         title=title,
         banner=banner,
+        round_link=round_link,
         total=len(tasks),
         unread=len(news),
         picks=focus,
@@ -174,8 +184,13 @@ def export(store, policy, demo=False):
     with exclusive(store.home, "export"):
         folder = store.home / "reports"
         tasks = store.tasks()
-        for name, content in documents(store, tasks).items():
-            atomic_write(folder / name, content)
+        notes = {}
+        for task in tasks:
+            uid = task["id"]
+            events = store.events(uid)
+            atomic_write(folder / f"task-{uid:04}.md", markdown(task, events))
+            notes[uid] = [event["note"] for event in events if event["action"] == "note"]
         target = folder / "index.html"
-        atomic_write(target, dashboard(tasks, policy, store.receipts(), demo))
+        recent = None if demo else latest_round(store.home)
+        atomic_write(target, dashboard(tasks, policy, store.receipts(), demo, recent, notes))
         return target

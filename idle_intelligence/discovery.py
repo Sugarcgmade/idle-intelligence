@@ -9,6 +9,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from tracks.fields import integer, require
 
 MAX_BYTES = 1_000_000
+TEST_BOUNTY = re.compile(r"^\s*\[\s*(?:test|demo|mock)\s+bounty\s*\]", re.I)
 EXCLUDE = re.compile(
     r"\b(?:elections?|trump|biden|senate|vot(?:ing|es?)|politic\w*|partisan|"
     r"president|congress|war|military|legislation|parliament|government|sanctions?|"
@@ -51,7 +52,7 @@ def endpoint(track, count, research_topic="infrared small target detection", ope
     return "https://api.github.com/search/issues?" + urlencode(
         {
             "q": f"is:issue is:open no:assignee {query} archived:false",
-            "per_page": count,
+            "per_page": min(20, count + 5) if track == "bounty" else count,
             "sort": "updated",
             "order": "desc",
         }
@@ -76,7 +77,7 @@ def candidates(track, count, loader=fetch, **settings):
         if not isinstance(item, dict) or not isinstance(item.get("title"), str):
             continue
         title = " ".join(item["title"].split())
-        if not title:
+        if not title or (track == "bounty" and TEST_BOUNTY.search(title)):
             continue
         if track == "research":
             if item.get("is_retracted") is not False:

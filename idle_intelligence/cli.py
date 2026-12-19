@@ -71,6 +71,7 @@ def parser():
     c = command("collect", "显式只读联网，按方向发现公开候选")
     c.add_argument("track", choices=[*MODULES, "all"])
     c.add_argument("--count", type=int, default=3, help="每条线 1–10 项")
+    c.add_argument("--preview", action="store_true", help="仅列出标题和来源，不打开工作区")
     c = command("list", "查看任务状态")
     c.add_argument("--track", choices=MODULES)
     command("inbox", "只列出高价值未读交付")
@@ -80,6 +81,7 @@ def parser():
     c = command("plan", "PI 设定立项理由与可检验标准", uid=True, actor=True)
     c.add_argument("--why", required=True)
     c.add_argument("--criterion", required=True)
+    command("prepare", "为已立项未执行的自由题补齐 data 对象，仅可绑定一次", "file", uid=True, actor=True)
     for action, hint in (("pause", "暂停"), ("resume", "恢复")):
         command(action, hint, uid=True).add_argument("--reason", default=hint)
     command("note", "保存进度或反例", "text", uid=True, actor=True)
@@ -125,7 +127,9 @@ def parser():
     c.add_argument("--note", required=True)
     command("stats", "查看实际投入、收益、复核与复用")
     command("backup", "在线备份并检查 SQLite 完整性")
-    command("snapshot", "用独立本地 Git 保存报告快照")
+    command("snapshot", "用独立本地 Git 保存报告快照").add_argument(
+        "--round", help="同时归档指定日期的轮次材料，如 2026-12-19，已有副本只校验"
+    )
     command("history", "查看最近的报告快照")
     return p
 
@@ -167,14 +171,20 @@ def batch(result):
     return int(bool(result["stop"] or result["errors"]))
 
 
-def collect(args, engine):
+def collect(args, policy, engine=None):
     failures = 0
-    enabled = engine.policy.enabled
+    enabled = policy.enabled
     tracks = enabled if args.track == "all" else [args.track]
     for track in tracks:
         require(track in enabled, "此方向已停用")
         try:
-            items = candidates(track, args.count, **engine.policy.discovery)
+            items = candidates(track, args.count, **policy.discovery)
+            if args.preview:
+                print(f"{LABELS[track]}  仅预览 {len(items)} 条")
+                for item in items:
+                    print(f"  {item['title']}\n  {item['source']}")
+                continue
+            require(engine is not None, "请打开工作区后重试")
             added = sum(engine.add(item, "公开发现")[1] for item in items)
             print(f"{LABELS[track]}  获取 {len(items)} 条，新增 {added} 项待筛选")
         except (OSError, URLError, ValueError) as exc:
@@ -243,7 +253,12 @@ def dispatch(a, e):
         print("备份已校验", store.backup())
         return 0
     elif cmd == "snapshot":
-        print("本地报告版本", snapshot(store, documents(store, store.tasks())))
+        version = snapshot(
+            store, documents(store, store.tasks()), round_name=a.round, max_bytes=policy.max_bytes
+        )
+        print("本地报告版本", version)
+        if a.round is not None:
+            print("轮次材料已保存并逐文件比对", store.home / "history" / "rounds" / a.round)
         return 0
     elif cmd in ("add", "import", "scan"):
         if cmd == "add":
@@ -256,9 +271,15 @@ def dispatch(a, e):
         print("已新增" if created else "已存在，未重复建项")
         changed = store.get(uid)
     elif cmd == "collect":
-        result = collect(a, e)
+        result = collect(a, policy, e)
+        if a.preview:
+            return result
     elif cmd == "plan":
         changed = e.plan(uid, by, a.why, a.criterion)
+    elif cmd == "prepare":
+        path = Path(a.file)
+        require(path.suffix.lower() == ".json", "请提供仅包含 data 对象的 JSON 文件")
+        changed = e.prepare(uid, by, parse(path, policy))
     elif cmd in ("pause", "resume"):
         changed = e.pause(uid, cmd == "pause", a.reason)
     elif cmd == "note":
@@ -304,6 +325,8 @@ def main(argv=None):
     a = parser().parse_args(argv)
     try:
         policy = Policy.load()
+        if a.cmd == "collect" and a.preview:
+            return collect(a, policy)
         home = a.home.expanduser().resolve()
         if a.cmd == "demo":
             path, report = demo(home, policy)

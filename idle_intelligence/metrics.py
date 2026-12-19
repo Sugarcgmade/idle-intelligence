@@ -17,10 +17,18 @@ def metrics(tasks, receipts):
         positive = sum(k == yes for k in outcomes.values())
         return f"{positive}/{len(outcomes)}" if outcomes else "待反馈"
 
+    def logged(kind):
+        return total(kind) if any(k == kind for _, k in records) else "未记录"
+
     def efficiency(kind, scale):
+        observed = {uid for uid in done if (uid, kind) in records}
+        if not observed:
+            return "未记录"
+        if observed != done:
+            return f"已记 {len(observed)}/{len(done)} 项"
         effort = total(kind)
         if not effort:
-            return "未记录"
+            return "分母为零"
         return f"{len(done) * scale / effort:.3g}"
 
     return {
@@ -29,8 +37,8 @@ def metrics(tasks, receipts):
         "已终止": sum(t["stage"] == "closed" for t in tasks),
         "实际到账": f"¥{total('income') / 100:.2f}",
         "额外支出": f"¥{total('cost') / 100:.2f}",
-        "已记分钟": total("minutes"),
-        "已记 Token": total("tokens"),
+        "已记分钟": logged("minutes"),
+        "已记 Token": logged("tokens"),
         "交付 / 人时": efficiency("minutes", 60),
         "交付 / 万 Token": efficiency("tokens", 10000),
         "开源采纳 / 已反馈": ratio("opensource", "accepted", "declined"),

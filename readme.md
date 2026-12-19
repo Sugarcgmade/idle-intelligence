@@ -14,9 +14,9 @@
 
 | 方向 | 交给它什么 | 拿回什么 |
 | --- | --- | --- |
-| [悬赏](tracks/bounty/readme.md) | 金额、概率、工时、条款 | 保本概率、最高工时、预期净值 |
+| [悬赏](tracks/bounty/readme.md) | 挂牌与付款条件、竞争依据 | 先判断是否值得投入。概率和工时有依据时可估值 |
 | [开源](tracks/opensource/readme.md) | 本地 Git 仓库或文件清单 | 断链位置与候选补丁，保留原工作树 |
-| [研究](tracks/research/readme.md) | 同一批样本的配对指标 | 改善量、胜平负和精确符号检验 |
+| [研究](tracks/research/readme.md) | 同一批样本的配对指标、样本编号 | 逐对改善量与胜平负，确认独立性后可做符号检验 |
 | [洞见](tracks/insight/readme.md) | 非政治现象、材料、解释和反例 | 三句草稿和待核查来源 |
 
 ## 在终端用
@@ -32,6 +32,8 @@ python idle.py next
 
 | 目标 | 命令 |
 | --- | --- |
+| 只预览公开机会，不入库 | `python idle.py collect all --preview` |
+| 给已立项、尚未执行的自由题补充材料 | `python idle.py prepare 2 data.json --by codex`，文件只包含该方向的 data 对象 |
 | 查公开机会，每条线最多两项 | `python idle.py collect all --count 2` |
 | 只收科研候选 | `python idle.py collect research` |
 | 检查当前仓库 HEAD 中的文档 | `python idle.py scan .` |
@@ -63,8 +65,9 @@ python idle.py next
 
 ## 保存与恢复
 
-- 代码在项目 Git 仓库。没有自动 push、发 PR 或向外发布。
+- 代码在项目 Git 仓库。没有自动 push、发 PR 或向外发布。真实任务的补丁、脚本和逐项数据在本机 [轮次记录](workspace/rounds/readme.md)，换机时单独保管。
 - `python idle.py snapshot` 把交接单写入独立的本地 Git 历史，重复保存不制造空提交。用 `python idle.py history` 查看，或用 `git -C workspace/history show HEAD:task-0001.md` 阅读旧版。快照含私人内容，不要添加远端。
+- 有真实轮次时，个人看板顶部可打开最新的本轮报告。运行 `python idle.py snapshot --round 2026-12-19` 可把该日期的脚本、补丁、数据表和报告一起保存在 `workspace/history/rounds/` 下。重复运行会核对副本。若原件有变化，会指出差异文件并保留历史。更正材料时另用日期后缀如 `-02`。详见 [工作区](workspace/readme.md)。
 - `python idle.py backup` 生成经完整性校验的 SQLite 副本。换机时把副本复制为**新空工作区**的 state.sqlite3，再用 `python idle.py --home 路径 board` 重建报告。原始 inbox 文件单独保管。
 - 关机或中断后再次运行 `run`，从最近保存的阶段继续。单步尚未完成时会重新计算该步。
 

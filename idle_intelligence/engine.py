@@ -63,6 +63,27 @@ class Engine:
         task["stage"] = "ready"
         return self.store.update(task, by, "planned", task["plan"]["why"], task["plan"])
 
+    def prepare(self, uid, by, data):
+        by = self.policy.leader(by)
+        task = self.store.get(uid)
+        at(task, "ready")
+        require(task["track"] in self.policy.enabled, "此方向已停用")
+        require(task["data"] is None and not task["rescues"], "不能覆盖原有材料或挽救路线")
+        spec = {k: task[k] for k in ("title", "track", "brief", "value", "chance", "attention")}
+        if task["source"]:
+            spec["source"] = task["source"]
+        bound = normalize(dict(spec, data=data), self.policy)
+        task["data"] = bound["data"]
+        previous = task["tokens"]
+        task["tokens"] = 0  # The selected deterministic processor uses no model tokens.
+        return self.store.update(
+            task,
+            by,
+            "prepared",
+            "已绑定本地计算材料，原问题和验收条件保留",
+            {"digest": digest(task["data"]), "previous_tokens": previous},
+        )
+
     def pause(self, uid, paused, reason):
         task = self.store.get(uid)
         require(task["stage"] not in TERMINAL, "已归档，无需暂停或恢复")

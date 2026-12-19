@@ -7,6 +7,7 @@ from pathlib import Path
 from tracks.fields import require
 
 from .inputs import linked
+from .rounds import archive_round
 from .scheduler import exclusive
 
 
@@ -82,7 +83,7 @@ def scan(path, policy):
     }
 
 
-def snapshot(store, documents):
+def snapshot(store, documents, *, round_name=None, max_bytes=256 * 1024):
     history = store.home / "history"
     with exclusive(store.home, "snapshot"):
         if not (history / ".git").exists():
@@ -95,20 +96,32 @@ def snapshot(store, documents):
             not git(history, "status", "--porcelain", "--untracked-files=all").strip(),
             "本地报告历史有未提交的修改，原文件已保留。请先在 history 审阅并另存修改。",
         )
-        for name, body in documents.items():
+        for name in documents:
             path = history / name
             require(
                 path.parent == history
-                and (not os.path.lexists(path) or (path.is_file() and not linked(path))),
+                and name.startswith("task-")
+                and name.endswith(".md")
+                and (
+                    not os.path.lexists(path)
+                    or (path.is_file() and not linked(path) and path.stat().st_nlink == 1)
+                ),
                 "报告路径异常",
             )
+        files = archive_round(history, store.home, round_name, max_bytes) if round_name is not None else {}
+        for name, body in documents.items():
+            path = history / name
             path.write_text(body, encoding="utf-8", newline="\n")
-        # Track only generated files. No user-supplied paths or messages are passed to Git.
-        names = list(documents)
+        # Only generated names and validated round entries are passed to Git.
+        names = [*documents, *files]
         for start in range(0, len(names), 300):
             git(history, "add", "--", *names[start : start + 300])
+        for name, content in files.items():
+            staged = git(history, "cat-file", "blob", f":{name}", max_bytes=max_bytes)
+            require(staged.encode("utf-8") == content, f"Git 中的 {name} 与材料不一致，请检查本地配置")
         if git(history, "diff", "--cached", "--name-only").strip():
-            git(history, "commit", "-q", "-m", "Save local task reports")
+            message = f"Archive local evidence for {round_name}" if files else "Save local task reports"
+            git(history, "commit", "-q", "-m", message)
         return git(history, "rev-parse", "--short", "HEAD").strip()
 
 

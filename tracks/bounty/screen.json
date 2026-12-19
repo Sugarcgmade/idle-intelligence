@@ -1,0 +1,18 @@
+{
+  "track": "bounty",
+  "title": "示例 · 挂牌奖励是否有可核实的付款条件",
+  "data": {
+    "mode": "screen",
+    "reward": 50,
+    "currency": "USD",
+    "status": "unverified",
+    "as_of": "2026-12-19",
+    "terms": "示例。提交可复现的测试。",
+    "eligibility": "未说明。",
+    "deadline": "未说明。",
+    "payment": "未见明确付款条件。",
+    "competition": "尚未核对认领和 PR。",
+    "revisit": "明确付款人、资格和验收时限后再评估。",
+    "refs": ["https://example.org/issue", "https://example.org/terms"]
+  }
+}
