@@ -141,6 +141,35 @@ class RealRound(Case):
         self.assertEqual(calls, list(self.policy.enabled))
         self.assertIn("嵌套过深", errors.getvalue())
 
+    def test_collect_validates_count_once_before_sources(self):
+        absent = self.base / "unused"
+        errors = StringIO()
+        with (
+            patch("idle_intelligence.cli.candidates") as caller,
+            redirect_stderr(errors),
+        ):
+            self.assertEqual(
+                main(["--home", str(absent), "collect", "all", "--count", "0", "--preview"]), 1
+            )
+        caller.assert_not_called()
+        self.assertEqual(errors.getvalue().count("候选数"), 1)
+        self.assertFalse(absent.exists())
+
+    def test_collect_non_preview_writes_candidates_and_report(self):
+        item = {
+            "track": "bounty",
+            "title": "Review first",
+            "source": "https://github.com/a/b/issues/1",
+            "brief": "Check terms",
+        }
+        with (
+            patch("idle_intelligence.cli.candidates", return_value=[item]),
+            redirect_stdout(StringIO()),
+        ):
+            self.assertEqual(main(["--home", str(self.home), "collect", "bounty", "--count", "1"]), 0)
+        self.assertEqual(self.store.get(1)["track"], "bounty")
+        self.assertTrue((self.home / "reports" / "index.html").is_file())
+
     def test_insight_check_preserves_all_three_claims(self):
         data = self.sample("insight")["data"]
         draft = insight.work(data)

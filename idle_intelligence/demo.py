@@ -23,7 +23,11 @@ def demo(home, policy):
     if os.path.lexists(marker):
         require(plain_file(marker), "demo 标记异常")
     marker.touch(exist_ok=True)
-    policy = replace(policy, leaders=("demo-pi",))
+    policy = replace(
+        policy,
+        leaders=("demo-pi",),
+        limits=dict(policy.limits, batch=max(1, len(policy.enabled))),
+    )
     with Store(folder) as store:
         engine = Engine(store, policy)
         ids, created_ids = [], []

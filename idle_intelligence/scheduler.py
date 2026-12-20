@@ -79,8 +79,11 @@ def headroom(home, limits):
     memory = available_memory_mb()
     if memory is not None and memory < limits["min_available_memory_mb"]:
         return f"可用内存仅 {memory} MB，稍后运行 run 继续"
-    if shutil.disk_usage(home).free < limits["min_free_mb"] * mb:
-        return "磁盘余量不足，请腾出空间后继续"
+    try:
+        if shutil.disk_usage(home).free < limits["min_free_mb"] * mb:
+            return "磁盘余量不足，请腾出空间后继续"
+    except OSError:
+        return "工作区容量检查失败，请检查权限或临时 I/O 错误后继续"
     size = 0
     for root, folders, files in os.walk(home):
         kept = []
@@ -90,12 +93,16 @@ def headroom(home, limits):
                     kept.append(name)
             except FileNotFoundError:
                 pass
+            except OSError:
+                return "工作区容量检查失败，请检查权限或临时 I/O 错误后继续"
         folders[:] = kept
         for name in files:
             try:
                 size += os.lstat(os.path.join(root, name)).st_size
             except FileNotFoundError:
                 continue
+            except OSError:
+                return "工作区容量检查失败，请检查权限或临时 I/O 错误后继续"
             if size >= limits["workspace_mb"] * mb:
                 return "工作区已达容量上限，请先备份并整理"
     return None
@@ -138,7 +145,11 @@ def run(engine, limit=None, tokens=None, minutes=None):
         if stop():
             return report
         inbox = store.home / "inbox"
-        for path in sorted(inbox.iterdir()):
+        try:
+            paths = sorted(inbox.iterdir())
+        except FileNotFoundError:
+            paths = []
+        for path in paths:
             if path.suffix.lower() not in (".json", ".md"):
                 continue
             if time.monotonic() >= end:

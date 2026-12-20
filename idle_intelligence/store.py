@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from tracks.fields import require, string
+from tracks.fields import integer, require, string
 
 from .inputs import prepare_home
 from .policy import digest, encode
@@ -252,6 +252,7 @@ class Store:
         return dict(json.loads(row["body"]), id=row["id"], rev=row["revision"])
 
     def get(self, uid):
+        integer(uid, "任务编号", 1, 2**63 - 1)
         row = self.db.execute("SELECT * FROM task WHERE id=?", (uid,)).fetchone()
         require(row is not None, f"未找到任务 #{uid}，请运行 list 查看编号")
         return self._task(row)

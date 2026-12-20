@@ -1,0 +1,32 @@
+# Fixed test policy. User edits to config/policy.toml must not change test expectations.
+[limits]
+batch = 4
+seconds = 1800
+workspace_mb = 10240
+min_free_mb = 512
+min_available_memory_mb = 1024
+max_input_kb = 256
+max_attention_minutes = 20
+planned_tokens = 12000
+extra_cost = 0
+parallelism = 1
+
+[lead]
+identities = ["codex", "owner"]
+highlight_value = 4
+
+[tracks]
+enabled = ["bounty", "opensource", "research", "insight"]
+[tracks.weights]
+bounty = 1.0
+opensource = 1.0
+research = 1.0
+insight = 1.0
+
+[roles]
+workers = ["step-5", "neon", "helium"]
+allow_send = false
+
+[discovery]
+research_topic = "infrared small target detection"
+opensource_language = "python"

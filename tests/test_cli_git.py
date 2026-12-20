@@ -6,12 +6,14 @@ import re
 import shutil
 import subprocess
 import sys
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from io import StringIO
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from idle_intelligence import __version__, gitops
-from idle_intelligence.cli import amount, print_task, printable, terminal_text
+from idle_intelligence.cli import amount, dispatch, main, panel, print_task, printable, terminal_text
 from idle_intelligence.demo import demo
 from idle_intelligence.gitops import git, head_blob, history_log, scan, scan_title, snapshot
 from idle_intelligence.policy import ROOT, Policy
@@ -132,6 +134,11 @@ class Integration(Case):
         self.assertNotIn("\u202e", output.getvalue())
         self.assertIn("a b c", output.getvalue())
 
+    def test_show_json_preserves_raw_text_when_redirected(self):
+        uid = self.new({"track": "research", "title": "safe\u202eRTL"})
+        task = json.loads(self.cli("show", str(uid), "--json"))["task"]
+        self.assertEqual(task["title"], "safe\u202eRTL")
+
     def test_cli_manual_and_memory(self):
         self.cli("add", "research", "配对分析", "--brief", "素材")
         self.cli("plan", "1", "--why", "test", "--criterion", "measurement", "--by", "owner")
@@ -201,6 +208,12 @@ class Integration(Case):
         with Store(self.home / "demo") as samples:
             self.assertEqual([t["stage"] for t in samples.tasks()], ["delivered"] * 4)
         self.assertEqual(self.store.get(1)["stage"], "new")
+
+    def test_demo_completes_all_tracks_with_small_batch_policy(self):
+        small = replace(self.policy, limits=dict(self.policy.limits, batch=1))
+        demo(self.home, small)
+        with Store(self.home / "demo") as samples:
+            self.assertEqual([t["stage"] for t in samples.tasks()], ["delivered"] * 4)
 
     def test_html_and_markdown_escape(self):
         title = "<script>alert(1)</script>"
@@ -671,7 +684,7 @@ class Integration(Case):
         self.assertEqual((history / "task-0001.md").read_text(encoding="utf-8"), docs["task-0001.md"])
 
     def test_policy_fail_closed(self):
-        text = (ROOT / "config/policy.toml").read_text(encoding="utf-8")
+        text = (ROOT / "tests/policy_fixture.toml").read_text(encoding="utf-8")
         path = self.base / "policy.toml"
         for before, after in (
             ("extra_cost = 0", "extra_cost = 1"),
@@ -690,7 +703,7 @@ class Integration(Case):
                 Policy.load(path)
 
     def test_policy_defaults_auto_send_to_disabled(self):
-        text = (ROOT / "config" / "policy.toml").read_text(encoding="utf-8")
+        text = (ROOT / "tests" / "policy_fixture.toml").read_text(encoding="utf-8")
         path = self.base / "policy.toml"
         changed = text.replace("allow_send = false\n", "")
         self.assertNotEqual(changed, text)
@@ -710,6 +723,45 @@ class Integration(Case):
         self.assertIn("无法识别参数", self.cli("next", "extra", expected=2))
         self.assertIn("选项不明确", self.cli("--h", expected=2))
         self.assertIn("缺少必需参数", self.cli("plan", "1", expected=2))
+
+    def test_cli_rejects_out_of_range_task_ids_without_traceback(self):
+        huge = "999999999999999999999999999999"
+        self.assertIn("任务编号超出有效范围", self.cli("show", huge, expected=2))
+        self.assertIn("任务编号超出有效范围", self.cli("read", huge, expected=2))
+        self.assertIn("任务编号超出有效范围", self.cli("reuse", "1", huge, expected=2))
+
+    def test_cli_keyboard_interrupt_returns_130(self):
+        errors = StringIO()
+        with (
+            patch("idle_intelligence.cli.Policy.load", side_effect=KeyboardInterrupt),
+            redirect_stderr(errors),
+        ):
+            self.assertEqual(main(["--home", str(self.home), "next"]), 130)
+        self.assertIn("已停止", errors.getvalue())
+
+    def test_panel_reports_browser_failure(self):
+        errors = StringIO()
+        with (
+            patch("idle_intelligence.cli.webbrowser.open", return_value=False),
+            redirect_stdout(StringIO()),
+            redirect_stderr(errors),
+        ):
+            self.assertEqual(panel(self.home / "reports" / "index.html", True), 1)
+        self.assertIn("浏览器未启动", errors.getvalue())
+
+    def test_doctor_returns_failure_for_quick_check_error(self):
+        class Database:
+            def execute(self, sql):
+                if sql == "PRAGMA quick_check":
+                    return iter([("corrupt",)])
+                if sql == "PRAGMA foreign_key_check":
+                    return SimpleNamespace(fetchall=lambda: [])
+                raise AssertionError(sql)
+
+        store = SimpleNamespace(home=self.home, db=Database())
+        engine = SimpleNamespace(store=store, policy=self.policy)
+        with redirect_stdout(StringIO()):
+            self.assertEqual(dispatch(SimpleNamespace(cmd="doctor"), engine), 1)
 
     def test_all_functional_directories_have_guides(self):
         paths = [

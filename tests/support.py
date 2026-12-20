@@ -25,7 +25,7 @@ class Case(unittest.TestCase):
         self.base.mkdir(parents=True)
         self.addCleanup(remove_fixture, self.base)
         self.home = self.base / "工作 区"
-        self.policy = Policy.load()
+        self.policy = Policy.load(ROOT / "tests" / "policy_fixture.toml")
         self.store = Store(self.home)
         self.addCleanup(self.store.db.close)
         self.engine = Engine(self.store, self.policy)

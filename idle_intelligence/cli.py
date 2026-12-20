@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.error import URLError
 
 from tracks import LABELS, MODULES
-from tracks.fields import require
+from tracks.fields import integer, require
 
 from . import __version__
 from .demo import demo
@@ -26,6 +26,18 @@ from .reports import documents, export, headline, highlighted, markdown, task_se
 from .scheduler import available_memory_mb, ranked, run
 from .store import Store
 from .worker import assist
+
+
+def task_id(value):
+    try:
+        require(re.fullmatch(r"[0-9]+", value), "任务编号需为整数")
+        digits = value.lstrip("0") or "0"
+        require(len(digits) <= 19, "任务编号超出有效范围")
+        number = int(digits)
+        require(1 <= number <= 2**63 - 1, "任务编号超出有效范围")
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+    return number
 
 
 class ChineseArgumentParser(argparse.ArgumentParser):
@@ -73,7 +85,7 @@ def parser():
     def command(name, desc, *args, uid=False, actor=False, open_page=False):
         c = cmds.add_parser(name, help=desc, description=desc)
         if uid:
-            c.add_argument("id", type=int, help="任务编号")
+            c.add_argument("id", type=task_id, help="任务编号")
         for arg in args:
             c.add_argument(arg)
         if actor:
@@ -83,7 +95,7 @@ def parser():
         return c
 
     command("demo", "独立演示四条线的完整流程", open_page=True)
-    c = command("run", "接收材料，执行一批已立项工作，刷新看板", open_page=True)
+    c = command("run", "接收材料，执行一批已立项工作；资源允许时刷新看板", open_page=True)
     c.add_argument("--limit", type=int, help="本轮最多处理几项")
     c.add_argument("--tokens", type=int, help="本轮预计 Token 上限")
     c.add_argument("--minutes", type=int, help="本轮预计人工分钟上限")
@@ -141,7 +153,7 @@ def parser():
     c.add_argument("--value", type=int, help="终审后的实际价值 1–5，默认沿用预估")
     command("search", "在历史记录和证据中查找关键词", "query")
     c = command("reuse", "复用已归档的经验", uid=True, actor=True)
-    c.add_argument("source", type=int, help="来源任务编号")
+    c.add_argument("source", type=task_id, help="来源任务编号")
     c.add_argument("--note", required=True)
     c = command("feedback", "登记实际反馈，凭据编号全库唯一", uid=True)
     c.add_argument(
@@ -191,6 +203,10 @@ def terminal_text(value):
     return "".join(c if c.isprintable() or c in "\t\n" else " " for c in str(value))
 
 
+def terminal_output(value):
+    return terminal_text(value) if sys.stdout.isatty() else value
+
+
 def print_task(t):
     print(
         f"#{t['id']:04}  {LABELS[t['track']]}  {status(t)}  {printable(t['title'])}\n"
@@ -223,11 +239,12 @@ def batch(result):
 def collect(args, policy, engine=None):
     failures = 0
     enabled = policy.enabled
+    count = integer(args.count, "候选数", 1, 10)
     tracks = enabled if args.track == "all" else [args.track]
     for track in tracks:
         require(track in enabled, "此方向已停用")
         try:
-            items = candidates(track, args.count, **policy.discovery)
+            items = candidates(track, count, **policy.discovery)
             if args.preview:
                 print(f"{LABELS[track]}  仅预览 {len(items)} 条")
                 for item in items:
@@ -297,7 +314,7 @@ def dispatch(a, e):
         with store.read_snapshot():
             task, events = store.get(uid), store.events(uid)
         content = encode({"task": task, "events": events}) if a.json else markdown(task, events)
-        print(terminal_text(content))
+        print(terminal_output(content))
         return 0
     elif cmd == "stats":
         with store.read_snapshot():

@@ -3,6 +3,7 @@ import sqlite3
 import unittest
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
 
 from idle_intelligence.engine import Engine
@@ -372,6 +373,19 @@ class Workflow(Case):
         self.assertIn("时间", report["stop"])
         self.assertEqual(report["processed"], [])
 
+    def test_run_tolerates_inbox_removed_after_startup(self):
+        uid = self.ready()
+        real_iterdir = Path.iterdir
+
+        def iterdir(path):
+            if path == self.home / "inbox":
+                raise FileNotFoundError
+            return real_iterdir(path)
+
+        with patch.object(Path, "iterdir", iterdir):
+            report = run(self.engine)
+        self.assertEqual(report["processed"], [uid])
+
     def test_headroom_tolerates_directories_disappearing_during_scan(self):
         def walk(_):
             yield str(self.home), ["gone"], []
@@ -381,6 +395,16 @@ class Workflow(Case):
             patch("idle_intelligence.scheduler.linked", side_effect=FileNotFoundError),
         ):
             self.assertIsNone(headroom(self.home, self.policy.limits))
+
+    def test_headroom_reports_permission_errors_as_stop_reason(self):
+        self.ready()
+        with patch("idle_intelligence.scheduler.os.lstat", side_effect=PermissionError("denied")):
+            reason = headroom(self.home, self.policy.limits)
+        with patch("idle_intelligence.scheduler.headroom", return_value=reason):
+            report = run(self.engine)
+        self.assertIn("容量检查失败", reason)
+        self.assertEqual(report["stop"], reason)
+        self.assertEqual(self.store.get(1)["stage"], "ready")
 
     @unittest.skipUnless(os.name == "nt", "Windows 锁错误测试")
     def test_lock_io_error_is_not_reported_as_concurrency(self):
