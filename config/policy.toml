@@ -27,6 +27,8 @@ insight = 1.0
 [roles]
 # 仅本地 Python 自动执行。外部模型只在单独授权后逐条交接。
 workers = ["step-5", "neon", "helium"]
+# 只有在 ACP profile 已确认完全不挂载工具时才开启；当前默认通道无法证明这一点。
+allow_send = false
 
 [discovery]
 # 只在显式调用 collect 时发给公开检索源。不要写私有项目名。

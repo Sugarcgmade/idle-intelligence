@@ -57,7 +57,7 @@ def load_pending(history):
     require(path.is_file() and not linked(path), "快照恢复记录路径异常")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise ValueError("快照恢复记录异常，请检查 history/.git/idle-snapshot.json") from exc
     require(
         isinstance(data, dict)
@@ -91,6 +91,8 @@ def clear_pending(history):
 
 def head_blob(history, name, head, max_bytes):
     if not head:
+        return None
+    if not git(history, "ls-tree", head, "--", name, max_bytes=max_bytes).strip():
         return None
     return git(history, "show", f"{head}:{name}", optional=True, max_bytes=max_bytes).encode("utf-8")
 

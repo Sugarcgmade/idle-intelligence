@@ -50,7 +50,7 @@ python idle.py next
 
 ## 给简单任务分配模型
 
-任务处于“待交接”或“待独立审查”时，用 `python idle.py assist 1` 预览要发给 Step 5 的文字。已确认可分享且有免费额度时，`python idle.py assist 1 --send` 才会调用一次本机 dsh ACP。回复只可写入产物或独立意见，绝不代替终审。失败不切换到其他模型。dsh 可能保留会话，客户端拒绝授权请求，但无法约束外部程序自身的所有行为。不要发送私人内容。
+任务处于“待交接”或“待独立审查”时，用 `python idle.py assist 1` 预览要发给 Step 5 的文字。自动发送默认关闭：当前 dsh ACP profile 会挂载工具，无法证明满足零工具边界。只有另行确认专用 profile 完全不挂载工具后，才可在配置中开启 `roles.allow_send`，再用 `python idle.py assist 1 --send` 调用一次。回复只可写入产物或独立意见，绝不代替终审。失败不切换到其他模型。不要发送私人内容。
 
 `--to neon` 和 `--to helium` 目前只生成手动交接文字。本机若没有可验证的返回通道，项目不会伪造调用或自动选择替代模型。
 

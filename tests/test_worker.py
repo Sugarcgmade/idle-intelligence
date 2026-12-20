@@ -13,6 +13,7 @@ from idle_intelligence.scheduler import run
 from idle_intelligence.worker import (
     STEP5,
     assist,
+    call_step5,
     exchange,
     model_request,
     parse_answer,
@@ -21,11 +22,14 @@ from tests.support import Case
 
 
 class Worker(Case):
+    def enable_send(self):
+        self.engine.policy = replace(self.engine.policy, allow_send=True)
+
     def assert_fake_acp_failure(self, scenario, message):
         uid = self.checked()
         before = self.store.get(uid)
         self.engine.policy = replace(
-            self.policy, limits=dict(self.policy.limits, seconds=5)
+            self.policy, allow_send=True, limits=dict(self.policy.limits, seconds=5)
         )
         script = self.base / "fake_dsh.py"
         script.write_text(
@@ -84,10 +88,12 @@ class Worker(Case):
     def test_no_call_when_budget_is_zero_or_track_disabled(self):
         uid = self.checked()
         with patch("idle_intelligence.worker.call_step5") as caller:
-            self.engine.policy = replace(self.policy, limits=dict(self.policy.limits, planned_tokens=0))
+            self.engine.policy = replace(
+                self.policy, allow_send=True, limits=dict(self.policy.limits, planned_tokens=0)
+            )
             with self.assertRaisesRegex(ValueError, "额度"):
                 assist(self.engine, uid, "step-5", True)
-            self.engine.policy = replace(self.policy, enabled=())
+            self.engine.policy = replace(self.policy, allow_send=True, enabled=())
             with self.assertRaisesRegex(ValueError, "暂停"):
                 assist(self.engine, uid, "step-5", True)
             caller.assert_not_called()
@@ -108,6 +114,7 @@ class Worker(Case):
 
     def test_one_review_then_pi_regrades(self):
         uid = self.checked()
+        self.enable_send()
         with patch("idle_intelligence.worker.call_step5", return_value='{"verdict":"pass","note":"limited"}'):
             task = assist(self.engine, uid, "step-5", send=True)
         self.assertEqual(task["stage"], "decision")
@@ -120,6 +127,7 @@ class Worker(Case):
     def test_worker_cannot_review_itself(self):
         uid = self.ready({"track": "bounty", "title": "bounded local question"})
         run(self.engine)
+        self.enable_send()
         with patch(
             "idle_intelligence.worker.call_step5", return_value='{"summary":"draft","body":"analysis"}'
         ):
@@ -131,6 +139,7 @@ class Worker(Case):
 
     def test_bad_or_late_response_does_not_advance(self):
         uid = self.checked()
+        self.enable_send()
         with (
             patch("idle_intelligence.worker.call_step5", return_value='{"verdict":"pass","note":""}'),
             self.assertRaises(ValueError),
@@ -146,6 +155,14 @@ class Worker(Case):
             self.assertRaisesRegex(ValueError, "更新"),
         ):
             assist(self.engine, uid, "step-5", True)
+        self.assertEqual(self.store.get(uid)["stage"], "review")
+
+    def test_send_is_disabled_by_default(self):
+        uid = self.checked()
+        with patch("idle_intelligence.worker.call_step5") as caller:
+            with self.assertRaisesRegex(ValueError, "零工具"):
+                assist(self.engine, uid, "step-5", True)
+            caller.assert_not_called()
         self.assertEqual(self.store.get(uid)["stage"], "review")
 
     def test_reject_unexpected_response(self):
@@ -184,6 +201,20 @@ class Worker(Case):
             asyncio.run(exchange(process, ".", "test"))
         self.assertEqual(json.loads(writes[-1])["result"]["outcome"]["outcome"], "cancelled")
 
+    def test_broken_stdin_does_not_mask_original_error(self):
+        process = SimpleNamespace(
+            stdin=SimpleNamespace(close=Mock(side_effect=BrokenPipeError)),
+            wait=AsyncMock(return_value=0),
+        )
+        with (
+            patch("idle_intelligence.worker.shutil.which", return_value="dsh"),
+            patch("idle_intelligence.worker.asyncio.create_subprocess_exec", AsyncMock(return_value=process)),
+            patch("idle_intelligence.worker.exchange", side_effect=ValueError("original failure")),
+            self.assertRaisesRegex(ValueError, "original failure"),
+        ):
+            asyncio.run(call_step5("test", 1))
+        process.wait.assert_awaited_once()
+
     def test_acp_chunks_and_stop_reason(self):
         frames = [
             {"id": 1, "result": {}},
@@ -210,3 +241,16 @@ class Worker(Case):
             ),
         )
         self.assertEqual(asyncio.run(exchange(process, ".", "test")), "hello world")
+
+    def test_acp_server_error_message_is_preserved(self):
+        frame = {"id": 1, "error": {"message": "default route unavailable\n" + "x" * 300}}
+        process = SimpleNamespace(
+            stdin=SimpleNamespace(write=Mock(), drain=AsyncMock()),
+            stdout=SimpleNamespace(readline=AsyncMock(return_value=json.dumps(frame).encode())),
+        )
+        with self.assertRaises(ValueError) as caught:
+            asyncio.run(exchange(process, ".", "test"))
+        message = str(caught.exception)
+        self.assertIn("default route unavailable", message)
+        self.assertNotIn("x" * 251, message)
+        self.assertLess(len(message), 350)

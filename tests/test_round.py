@@ -1,6 +1,7 @@
 """Regression tests from the first non-demo queue run."""
 
-from contextlib import redirect_stdout
+import re
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -65,10 +66,11 @@ class RealRound(Case):
         for text in ("outdated-note", "second-note", "<p>new-note</p>"):
             self.engine.note(uid, "codex", text)
         page = export(self.store, self.policy).read_text(encoding="utf-8")
-        self.assertNotIn("outdated-note", page)
-        self.assertIn("second-note", page)
-        self.assertIn("&lt;p&gt;new-note&lt;/p&gt;", page)
-        self.assertNotIn("<p>new-note</p>", page)
+        visible = re.sub(r' data-search="[^"]*"', "", page)
+        self.assertNotIn("outdated-note", visible)
+        self.assertIn("second-note", visible)
+        self.assertIn("&lt;p&gt;new-note&lt;/p&gt;", visible)
+        self.assertNotIn("<p>new-note</p>", visible)
 
     def test_prepare_keeps_plan_budget_and_evidence(self):
         source = "https://example.org/q"
@@ -117,6 +119,26 @@ class RealRound(Case):
         with patch("idle_intelligence.cli.candidates", return_value=[item]), redirect_stdout(buf):
             self.assertEqual(main(["--home", str(absent), "collect", "bounty", "--preview"]), 0)
         self.assertFalse(absent.exists())
+
+    def test_collect_all_continues_after_one_source_fails(self):
+        args = SimpleNamespace(cmd="collect", preview=True, track="all", count=1)
+        calls = []
+
+        def candidates(track, count, **settings):
+            calls.append(track)
+            if track == "bounty":
+                raise ValueError("公开源 JSON 嵌套过深")
+            return [{"track": track, "title": "Review first", "source": "https://example.test/1"}]
+
+        errors = StringIO()
+        with (
+            patch("idle_intelligence.cli.candidates", side_effect=candidates),
+            redirect_stdout(StringIO()),
+            redirect_stderr(errors),
+        ):
+            self.assertEqual(dispatch(args, self.engine), 1)
+        self.assertEqual(calls, list(self.policy.enabled))
+        self.assertIn("嵌套过深", errors.getvalue())
 
     def test_insight_check_preserves_all_three_claims(self):
         data = self.sample("insight")["data"]

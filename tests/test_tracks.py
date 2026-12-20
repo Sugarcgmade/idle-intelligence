@@ -3,7 +3,7 @@ import json
 import math
 from unittest.mock import patch
 
-from idle_intelligence.discovery import candidates, endpoint
+from idle_intelligence.discovery import candidates, endpoint, fetch
 from idle_intelligence.inputs import normalize
 from idle_intelligence.scheduler import run
 from tests.support import Case
@@ -226,6 +226,33 @@ class Tracks(Case):
         self.assertIn("title.search", endpoint("research", 2))
         with self.assertRaises(ValueError):
             candidates("bounty", 2, lambda _: {"other": 1})
+
+    def test_public_source_rejects_deep_json_and_control_characters(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read(self, _):
+                return ("[" * 100000 + "]" * 100000).encode()
+
+        with patch("idle_intelligence.discovery.build_opener") as opener:
+            opener.return_value.open.return_value = Response()
+            with self.assertRaisesRegex(ValueError, "嵌套过深"):
+                fetch("https://example.test")
+
+        valid = {"title": "Improve\tmemory\nnow", "html_url": "https://github.com/r/r/issues/1", "state": "open"}
+        records = [
+            dict(valid, title="Bad \x1b[31mtitle"),
+            dict(valid, title="Bad \x07title"),
+            dict(valid, html_url="https://github.com/r/r/issues/1\x1b"),
+            dict(valid, html_url="https://github.com/r/r/issues/1\x00"),
+            valid,
+        ]
+        result = candidates("opensource", 5, lambda _: {"items": records})
+        self.assertEqual([item["title"] for item in result], ["Improve memory now"])
 
     def test_feed_settings_and_title_change(self):
         self.assertIn("robotics", endpoint("research", 1, research_topic="robotics"))

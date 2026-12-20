@@ -1,5 +1,8 @@
+import base64
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -8,9 +11,9 @@ from unittest.mock import patch
 from idle_intelligence import __version__, gitops
 from idle_intelligence.cli import amount
 from idle_intelligence.demo import demo
-from idle_intelligence.gitops import git, history_log, scan, scan_title, snapshot
+from idle_intelligence.gitops import git, head_blob, history_log, scan, scan_title, snapshot
 from idle_intelligence.policy import ROOT, Policy
-from idle_intelligence.reports import dashboard, documents, export, markdown
+from idle_intelligence.reports import dashboard, detail, documents, export, markdown
 from idle_intelligence.store import Store
 from tests.support import Case
 
@@ -108,6 +111,9 @@ class Integration(Case):
         for value in ("-1", "1.234", "1e2", "NaN", "inf", "", None):
             with self.assertRaises(ValueError):
                 amount("income", value)
+        for value in ("-1", "1.0", "1_0", "+1", " 1 ", "\u0661"):
+            with self.assertRaises(ValueError):
+                amount("minutes", value)
         self.assertEqual(amount("income", "0.29"), 29)
         self.assertEqual(amount("minutes", "19"), 19)
 
@@ -173,6 +179,47 @@ class Integration(Case):
         self.assertIn("    [link]", markdown(self.store.get(uid), self.store.events(uid)))
         self.assertIn("先收下一条想法", dashboard([], self.policy, []))
 
+    def test_dashboard_search_index_and_accessibility(self):
+        uid = self.checked()
+        task = self.store.get(uid)
+        task["data"]["metric"] = "raw-needle"
+        task["result"]["body"] += "needle-at-tail"
+        page = dashboard([task], self.policy, [])
+        search = re.search(r'data-search="([^"]*)"', page).group(1)
+        self.assertIn("needle-at-tail", search)
+        self.assertIn("raw-needle", search)
+        self.assertIn("独立审查人", search)
+        self.assertIn("验证通过", search)
+        self.assertNotIn("下一步", search)
+        self.assertNotIn("markdown", search.casefold())
+        self.assertIn("entry.dataset.search.toLowerCase()", page)
+        self.assertIn("replace(/\\s+/g, ' ')", page)
+        self.assertIn("if (track && track !== item.dataset.track)", page)
+        self.assertIn("link.hash === location.hash && /^#t[0-9]+$/", page)
+        self.assertIn("event.preventDefault()", page)
+        self.assertIn("input.focus()", page)
+        self.assertIn("idleFilters", page)
+        self.assertIn("popstate", page)
+        self.assertGreaterEqual(page.count("openTask(location.hash)"), 2)
+        self.assertIn('id="reset"', page)
+        self.assertIn('role="status"', page)
+        self.assertIn("skip-link", page)
+        self.assertIn('id="task-pool" tabindex="-1"', page)
+        self.assertIn("nav button:focus-visible", page)
+        self.assertIn("input,select{font-size:16px}", page)
+        self.assertIn("script-src 'sha256-", page)
+        self.assertNotIn("script-src 'unsafe-inline'", page)
+        script = re.search(r"<script>(.*?)</script>", page, re.S).group(1)
+        digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode("ascii")
+        self.assertIn(digest, page)
+        task["proof"]["passed"] = False
+        failed_search = re.search(r'data-search="([^"]*)"', dashboard([task], self.policy, [])).group(1)
+        self.assertIn("验证未通过", failed_search)
+        demo_page = dashboard([], self.policy, [], demo=True)
+        self.assertIn("python idle.py demo --open", demo_page)
+        self.assertNotIn("python idle.py run", demo_page)
+        self.assertIn("&lt;script&gt;", detail("<script>", "value"))
+
     def test_git_snapshot_and_committed_tree_only(self):
         repo = self.base / "测试 repo"
         repo.mkdir()
@@ -225,6 +272,51 @@ class Integration(Case):
         with self.assertRaisesRegex(ValueError, "不一致"):
             snapshot(self.store, docs)
         self.assertEqual(path.read_text(encoding="utf-8"), "personal edit")
+
+    def test_snapshot_adds_new_task_after_existing_commit(self):
+        self.new()
+        snapshot(self.store, documents(self.store, self.store.tasks()))
+        raw = self.sample()
+        raw["title"] = "Task 2"
+        self.new(raw)
+        docs = documents(self.store, self.store.tasks())
+        snapshot(self.store, docs)
+        self.assertEqual(
+            (self.home / "history" / "task-0002.md").read_text(encoding="utf-8"),
+            docs["task-0002.md"],
+        )
+
+    def test_head_blob_distinguishes_missing_and_empty(self):
+        self.new()
+        snapshot(self.store, documents(self.store, self.store.tasks()))
+        history = self.home / "history"
+        (history / "empty.md").write_bytes(b"")
+        git(history, "add", "--", "empty.md")
+        git(history, "commit", "-qm", "Add empty blob")
+        head = git(history, "rev-parse", "HEAD").strip()
+        self.assertEqual(head_blob(history, "empty.md", head, 1000), b"")
+        self.assertIsNone(head_blob(history, "missing.md", head, 1000))
+
+    def test_snapshot_preserves_user_created_empty_report(self):
+        self.new()
+        snapshot(self.store, documents(self.store, self.store.tasks()))
+        raw = self.sample()
+        raw["title"] = "Task 2"
+        self.new(raw)
+        report = self.home / "history" / "task-0002.md"
+        report.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "不一致"):
+            snapshot(self.store, documents(self.store, self.store.tasks()))
+        self.assertEqual(report.read_bytes(), b"")
+
+    def test_snapshot_rejects_deep_recovery_record(self):
+        docs = self.snapshot_pair()
+        snapshot(self.store, docs)
+        (self.home / "history" / ".git" / "idle-snapshot.json").write_text(
+            "[" * 100000 + "]" * 100000, encoding="utf-8"
+        )
+        with self.assertRaisesRegex(ValueError, "恢复记录异常"):
+            snapshot(self.store, docs)
 
     def test_snapshot_rejects_redirected_history_worktree(self):
         self.new()
@@ -535,10 +627,17 @@ class Integration(Case):
                 'enabled = ["bounty", "bounty"]',
             ),
             ('identities = ["codex", "owner"]', 'identities = ["Codex", "codex"]'),
+            ("allow_send = false", 'allow_send = "yes"'),
         ):
             path.write_text(text.replace(before, after), encoding="utf-8")
             with self.assertRaises(ValueError):
                 Policy.load(path)
+
+    def test_policy_defaults_auto_send_to_disabled(self):
+        text = (ROOT / "config" / "policy.toml").read_text(encoding="utf-8")
+        path = self.base / "policy.toml"
+        path.write_text(text.replace("allow_send = false\n", ""), encoding="utf-8")
+        self.assertFalse(Policy.load(path).allow_send)
 
     def test_all_functional_directories_have_guides(self):
         paths = [

@@ -36,6 +36,7 @@ class Policy:
     enabled: tuple
     weights: dict
     workers: tuple
+    allow_send: bool
     discovery: dict
 
     @classmethod
@@ -61,7 +62,9 @@ class Policy:
         for name, bounds in ranges.items():
             integer(limits[name], name, *bounds)
         keys(lead, ("identities", "highlight_value"))
-        keys(roles, ("workers",))
+        keys(roles, ("workers",), ("allow_send",))
+        allow_send = roles.get("allow_send", False)
+        require(type(allow_send) is bool, "allow_send 需为 true 或 false")
         keys(tracks, ("enabled", "weights"))
         for group in [lead["identities"], roles["workers"], tracks["enabled"]]:
             require(
@@ -95,6 +98,7 @@ class Policy:
             enabled,
             tracks["weights"],
             workers,
+            allow_send,
             discovery,
         )
 

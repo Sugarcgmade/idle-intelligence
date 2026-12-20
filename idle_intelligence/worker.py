@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from contextlib import suppress
 
 from tracks.fields import keys, require, string, text as raw_text
 
@@ -113,7 +114,18 @@ async def exchange(process, directory, message):
                         require(size <= 16000, "模型响应超出上限")
                         chunks.append(part["text"])
             if not kind and frame.get("id") == sequence:
-                require("result" in frame, f"dsh 未完成 {method}，请检查登录、模型和可用额度")
+                error = frame.get("error")
+                detail = (
+                    " ".join(
+                        "".join(c if c.isprintable() else " " for c in str(error.get("message", ""))).split()
+                    )[:250]
+                    if isinstance(error, dict)
+                    else ""
+                )
+                require(
+                    "result" in frame,
+                    f"dsh 未完成 {method}：{detail or '请检查登录、模型和可用额度'}",
+                )
                 return frame["result"]
 
     await request(
@@ -154,7 +166,8 @@ async def call_step5(message, timeout):
         except (KeyError, TypeError, AttributeError, RecursionError, json.JSONDecodeError) as exc:
             raise ValueError("dsh 会话格式有变化，请改用手动交接") from exc
         finally:
-            process.stdin.close()
+            with suppress(BrokenPipeError, ConnectionResetError):
+                process.stdin.close()
             try:
                 await asyncio.wait_for(process.wait(), 4)
             except TimeoutError:
@@ -170,6 +183,10 @@ def assist(engine, uid, worker, send=False):
         if not send:
             return message
         require(worker == "step-5", "该角色仅提供手动交接，请预览材料后交给相应模型")
+        require(
+            engine.policy.allow_send,
+            "ACP 自动发送默认禁用：当前通道无法证明零工具。请使用预览后手动交接，或先配置并验证零工具 profile。",
+        )
         limits = engine.policy.limits
         require(
             limits["planned_tokens"] > 0

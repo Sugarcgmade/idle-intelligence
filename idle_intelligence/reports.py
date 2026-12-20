@@ -1,6 +1,9 @@
 """Static offline reading views. Task text is escaped, never interpreted as HTML."""
 
+import base64
+import hashlib
 import os
+import re
 import tempfile
 from datetime import datetime
 from html import escape
@@ -81,7 +84,7 @@ def documents(store, tasks=None):
 
 
 def detail(title, value):
-    return f"<h4>{title}</h4><p>{escape(value)}</p>"
+    return f"<h4>{escape(title)}</h4><p>{escape(value)}</p>"
 
 
 def row(t, notes=()):
@@ -90,6 +93,34 @@ def row(t, notes=()):
     step = 0 if stage == "closed" else STEPS.index(stage) + 1
     bars = "".join("<i></i>" if i < step else "<b></b>" for i in range(len(STEPS)))
     lead = headline(t) if t["result"] else next_action(t)
+    search_parts = [
+        f"{uid:04}",
+        str(uid),
+        LABELS[t["track"]],
+        t["track"],
+        status(t),
+        t["title"],
+        lead,
+        next_action(t),
+    ]
+    search_parts.extend([t["brief"], t["source"]])
+    if t["data"] is not None:
+        search_parts.append(encode(t["data"]))
+    if t["plan"]:
+        search_parts.extend([t["plan"]["why"], t["plan"]["criterion"]])
+        if t["rescues"]:
+            search_parts.append(t["plan"]["rescue"])
+    if t["result"]:
+        search_parts.extend([t["result"]["summary"], t["result"]["body"]])
+    if t["proof"]:
+        search_parts.extend([t["proof"]["evidence"], t["proof"]["by"], t["proof"]["digest"]])
+        search_parts.append("验证通过" if t["proof"]["passed"] else "验证未通过")
+    if t["review"]:
+        search_parts.extend([t["review"]["note"], t["review"]["by"]])
+    if t["decision"]:
+        search_parts.extend([t["decision"]["note"], t["decision"].get("headline", "")])
+    search_parts.extend(notes or ())
+    search = " ".join(" ".join(search_parts).split()).lower()
     body = detail("下一步", next_action(t))
     if t["stage"] == "delivered":
         body += detail("交付摘要", headline(t))
@@ -106,12 +137,12 @@ def row(t, notes=()):
     if t["proof"]:
         body += detail("验证通过" if t["proof"]["passed"] else "验证未通过", t["proof"]["evidence"][:1600])
     if t["review"]:
-        body += detail("独立审查 · " + escape(t["review"]["by"]), t["review"]["note"][:1600])
+        body += detail("独立审查 · " + t["review"]["by"], t["review"]["note"][:1600])
     if t["decision"]:
         body += detail("终审依据", t["decision"]["note"])
     if notes:
         body += detail("最近补充", "\n\n".join(notes[-2:])[:1600])
-    return f"""<details class="entry" id="t{uid}" data-track="{t["track"]}" data-state="{group}">
+    return f"""<details class="entry" id="t{uid}" data-track="{t["track"]}" data-state="{group}" data-search="{escape(search, quote=True)}">
     <summary><span class="num">{uid:04}</span><span class="kind">{LABELS[t["track"]]}</span>
     <span class="topic"><strong>{escape(t["title"])}</strong><small>{escape(lead)}</small></span>
     <span class="phase">{status(t)}<span class="steps" aria-hidden="true">{bars}</span></span>
@@ -126,8 +157,10 @@ def dashboard(tasks, policy, receipts, demo=False, round_name=None, notes=None):
     focus = "".join(
         f"""<a class="pick" href="#t{t["id"]}"><b>{escape(t["title"])}</b>
                         <span>{escape(headline(t))}</span></a>"""
-        for t in news
+        for t in news[:5]
     )
+    if len(news) > 5:
+        focus += f'<a class="pick" href="#task-pool">前往任务池（还有 {len(news) - 5} 项成果）</a>'
     if not focus:
         focus = "<p>暂时没有需要你读的成果。<br>通过终审的高价值结果会出现在这里。</p>"
     counts = {k: sum(t["track"] == k for t in tasks) for k in LABELS}
@@ -156,7 +189,7 @@ def dashboard(tasks, policy, receipts, demo=False, round_name=None, notes=None):
             f"本轮报告 <span>{round_name} →</span></a>"
         )
     template = Template((HERE / "dashboard.html").read_text(encoding="utf-8"))
-    return template.substitute(
+    page = template.substitute(
         title=title,
         banner=banner,
         round_link=round_link,
@@ -168,6 +201,15 @@ def dashboard(tasks, policy, receipts, demo=False, round_name=None, notes=None):
         entries=entries,
         stats=summary,
         empty=empty,
+        footer_action="python idle.py demo --open" if demo else "python idle.py run",
+        script_hash="'sha256-__IDLE_SCRIPT_HASH__'",
+    )
+    script = re.search(r"<script>(.*?)</script>", page, re.S).group(1)
+    digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode("ascii")
+    return page.replace(
+        "script-src 'sha256-__IDLE_SCRIPT_HASH__';",
+        f"script-src 'sha256-{digest}';",
+        1,
     )
 
 

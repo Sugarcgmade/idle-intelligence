@@ -2,6 +2,7 @@
 
 import json
 import re
+import unicodedata
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -64,7 +65,12 @@ def fetch(url):
     with build_opener(NoRedirect()).open(request, timeout=12) as response:
         data = response.read(MAX_BYTES + 1)
     require(len(data) <= MAX_BYTES, "源返回过大，请稍后重试")
-    return json.loads(data.decode("utf-8"))
+    try:
+        return json.loads(data.decode("utf-8"))
+    except RecursionError as exc:
+        raise ValueError("公开源 JSON 嵌套过深，本轮跳过") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError("公开源格式异常，未导入") from exc
 
 
 def candidates(track, count, loader=fetch, **settings):
@@ -77,6 +83,8 @@ def candidates(track, count, loader=fetch, **settings):
         if not isinstance(item, dict) or not isinstance(item.get("title"), str):
             continue
         title = " ".join(item["title"].split())
+        if any(unicodedata.category(c) == "Cc" for c in title):
+            continue
         if not title or (track == "bounty" and TEST_BOUNTY.search(title)):
             continue
         if track == "research":
@@ -104,7 +112,7 @@ def candidates(track, count, loader=fetch, **settings):
             )
         if not isinstance(source, str) or len(source) > 1000:
             continue
-        if any(c.isspace() for c in source):
+        if any(c.isspace() or unicodedata.category(c) == "Cc" for c in source):
             continue
         try:
             parts = urlsplit(source)

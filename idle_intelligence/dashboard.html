@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src $script_hash; base-uri 'none'; form-action 'none'">
 <title>闲置智能 · $title</title>
 <style>
 :root{--ink:#172f4b;--sub:#53677c;--blue:#225fbe;--gray:#f3f6fa;--line:#dbe4ef;--mint:#126950}
@@ -33,13 +33,18 @@ h2{font-size:18px;font-weight:650}
 h3{font-size:17px}
 .title,.search{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .search{color:var(--sub);font-size:14px}
-input,select{border:1px solid #b9c9da;padding:6px 10px;border-radius:6px;background:white;min-width:0}
+input,select{border:1px solid var(--sub);padding:6px 10px;border-radius:6px;background:white;min-width:0}
 input{width:180px}
 nav{display:flex;align-items:center;gap:clamp(16px,2.4vw,34px);margin-top:24px;border-bottom:1px solid var(--line);overflow-x:auto}
 nav button{flex-shrink:0;padding:10px 1px;border-bottom:3px solid transparent;font-size:15px}
 nav span{font-size:12px;padding-left:3px;color:var(--sub)}
 nav button[aria-pressed=true]{font-weight:700;color:var(--blue);border-color:var(--blue)}
 nav button:hover{color:var(--blue)}
+nav button:focus-visible{outline-offset:-3px}
+.skip-link{position:absolute;left:-9999px;top:8px;z-index:10;background:white;padding:8px 12px;border:2px solid var(--blue)}
+.skip-link:focus{left:8px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+#reset{color:var(--blue);text-decoration:underline;white-space:nowrap;padding:6px 4px}
 .entry{border-bottom:1px solid var(--line);scroll-margin-top:12px}
 .entry summary{list-style:none;display:grid;grid-template-columns:42px 46px minmax(0,1fr) 84px 20px;align-items:center;gap:12px;padding:21px 4px}
 summary::-webkit-details-marker{display:none}
@@ -76,12 +81,12 @@ dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
 code{overflow-wrap:anywhere}
 footer{display:flex;justify-content:space-between;gap:14px;border-top:1px solid var(--line);padding:22px 0;font-size:13px}
 @media(max-width:940px){main{gap:26px}.title{align-items:flex-start;flex-direction:column}.search{margin-top:10px;width:100%}input{flex:1}nav{margin-top:12px}.entry summary{grid-template-columns:38px 1fr 85px 18px;gap:8px}.num{display:none}}
-@media(max-width:760px){header{padding:16px 0}main{display:flex;flex-direction:column;padding:24px 0}aside{display:contents}.reading{order:-1;padding:14px 16px}.stats{margin:0}.entry summary{grid-template-columns:1fr auto 18px;padding:17px 3px}.kind{grid-area:1/1}.topic{grid-area:2/1/3/4}.phase{grid-area:1/2}.toggle{grid-area:1/3}.steps{display:none}.body{padding:12px 4px 20px}.brand{font-size:18px}h1{font-size:25px}nav{gap:17px}.local{font-size:12px}footer{flex-wrap:wrap}}
+@media(max-width:760px){header{padding:16px 0}main{display:flex;flex-direction:column;padding:24px 0}aside{display:contents}.reading{order:-1;padding:14px 16px}.stats{margin:0}.entry summary{grid-template-columns:1fr auto 18px;padding:17px 3px}.kind{grid-area:1/1}.topic{grid-area:2/1/3/4}.phase{grid-area:1/2}.toggle{grid-area:1/3}.steps{display:none}.body{padding:12px 4px 20px}.brand{font-size:18px}h1{font-size:25px}nav{gap:17px}.local{font-size:12px}footer{flex-wrap:wrap}input,select{font-size:16px}.search{flex-wrap:wrap}}
 @media(max-width:760px){.stats{order:2}section,aside,.reading{max-width:100%}nav{gap:14px}}
 @media(max-width:630px){header{flex-wrap:wrap;gap:10px}.round-link{order:3;width:100%;justify-content:space-between;margin:4px 0 0}.brand{letter-spacing:0}}
 </style>
 </head>
-<body><div class="wrap">
+<body><a class="skip-link" href="#task-pool">跳到任务池</a><div class="wrap">
 <header><svg id="mark" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="10" fill="#172f4b"/><path d="M8 27h5V13h-5zM17 31h5V9h-5zM26 27h5V13h-5z" fill="#8fcaff"/><circle cx="28.5" cy="15.5" r="3.5" fill="white"/></svg>
 <div class="brand">闲置智能</div>$round_link<div class="local">$title<time>更新于 $time</time></div></header>
 $banner
@@ -91,46 +96,98 @@ $banner
 <div class="stats"><h2>投入与回报</h2><dl>$stats</dl>
 <p>只统计已登记的投入和反馈。交付项缺少用量时，先显示登记进度。</p></div>
 </aside>
-<section><div class="title"><h1>任务池</h1><div class="search">
+<section id="task-pool" tabindex="-1"><div class="title"><h1>任务池</h1><div class="search">
 <input type="search" aria-label="搜索任务" placeholder="搜索标题、证据或编号">
 <select aria-label="按状态筛选"><option value="">全部状态</option><option value="active">进行中</option><option value="paused">已暂停</option><option value="delivered">已交付</option><option value="closed">已终止</option></select>
+<button id="reset" type="button" hidden>清除筛选</button>
 </div></div>
 <nav aria-label="按方向筛选"><button data-filter="" aria-pressed="true">全部 <span>$total</span></button>$filters</nav>
-$empty$entries<p id="nothing" hidden>没有匹配的任务。<button id="reset">清除筛选</button></p>
+<p id="results-status" class="sr-only" role="status" aria-live="polite"></p>
+$empty$entries<p id="nothing" hidden>没有匹配的任务。</p>
 </section>
 </main>
-<footer><span>本地只读快照，展开任务可查看证据与下一步。</span><span>运行 python idle.py run 后刷新页面</span></footer>
+<footer><span>本地只读快照，展开任务可查看证据与下一步。</span><span>运行 $footer_action 后刷新页面</span></footer>
 </div>
 <script>
-const entries = [...document.querySelectorAll('.entry')];
+const entries = [...document.querySelectorAll('.entry')].map(entry => ({
+  entry,
+  search: entry.dataset.search.toLowerCase()
+}));
 const filters = [...document.querySelectorAll('nav button')];
 const input = document.querySelector('input'), select = document.querySelector('select');
+const reset = document.getElementById('reset'), status = document.getElementById('results-status');
 let track = '';
+let navigating = false;
+function queryValue(){ return input.value.trim().replace(/\s+/g, ' ').toLowerCase(); }
 function update(){
   let n = 0;
-  for (const entry of entries) {
+  const query = queryValue();
+  for (const item of entries) {
+    const entry = item.entry;
     entry.hidden = !!((track && track !== entry.dataset.track) ||
       (select.value && select.value !== entry.dataset.state) ||
-      !entry.textContent.toLowerCase().includes(input.value.trim().toLowerCase()));
+      (query && !item.search.includes(query)));
     if (!entry.hidden) n++;
   }
   document.getElementById('nothing').hidden = n > 0 || !entries.length;
+  reset.hidden = !(track || select.value || input.value.trim());
+  status.textContent = entries.length ? `显示 $${n} 个匹配任务` : '暂无任务';
   for (const btn of filters) btn.setAttribute('aria-pressed', String(track === btn.dataset.filter));
 }
-function clearAll(){ input.value=''; select.value=''; track=''; update(); }
+function clearAll(){ input.value=''; select.value=''; track=''; update(); input.focus(); }
+function filterState(){ return {input: input.value, select: select.value, track}; }
+function saveFilters(){
+  try { history.replaceState({idleFilters: filterState()}, '', location.href); } catch (_) {}
+}
+function restoreFilters(state){
+  if (!state) return;
+  input.value = state.input || '';
+  select.value = state.select || '';
+  track = state.track || '';
+  update();
+}
 for (const btn of filters) btn.onclick = () => {track = btn.dataset.filter; update()};
 input.oninput = select.onchange = update;
 document.getElementById('reset').onclick = clearAll;
 function openTask(hash) {
-  if (!/^#t[0-9]+$$/.test(hash)) return;
-  const item = document.getElementById(hash.slice(1));
-  if (!item) return;
-  clearAll();
+  const match = /^#t([0-9]+)$$/.exec(hash);
+  if (!match) return;
+  const id = match[1].replace(/^0+(?=\d)/, '');
+  const item = document.getElementById('t' + id);
+  if (!item) {
+    status.textContent = '未找到深链接任务';
+    return;
+  }
+  if (track && track !== item.dataset.track) track = '';
+  if (select.value && select.value !== item.dataset.state) select.value = '';
+  const query = queryValue();
+  if (query && !item.dataset.search.toLowerCase().includes(query)) input.value = '';
+  update();
   item.open = true;
   item.querySelector('summary').focus({preventScroll:true});
   item.scrollIntoView({block:'start'});
 }
-for (const link of document.querySelectorAll('.pick')) link.onclick = () => openTask(link.hash);
-window.addEventListener('hashchange', () => openTask(location.hash));
+for (const link of document.querySelectorAll('.pick')) link.onclick = event => {
+  if (link.hash === location.hash && /^#t[0-9]+$$/.test(link.hash)) {
+    event.preventDefault();
+    openTask(link.hash);
+  }
+};
+document.addEventListener('click', event => {
+  if (event.target.closest && event.target.closest('a[href^="#"]')) saveFilters();
+});
+window.addEventListener('popstate', event => {
+  navigating = true;
+  restoreFilters(event.state && event.state.idleFilters);
+  openTask(location.hash);
+  setTimeout(() => { navigating = false; }, 0);
+});
+window.addEventListener('hashchange', () => {
+  if (navigating) return;
+  openTask(location.hash);
+  saveFilters();
+});
+if (history.state && history.state.idleFilters) restoreFilters(history.state.idleFilters);
 openTask(location.hash);
+saveFilters();
 </script></body></html>

@@ -87,7 +87,11 @@ def parser():
     command("note", "保存进度或反例", "text", uid=True, actor=True)
     c = command("assist", "预览一条文字交接，默认不发送", uid=True)
     c.add_argument("--to", default="step-5", help="step-5，或仅手动交接的 neon / helium")
-    c.add_argument("--send", action="store_true", help="确认可分享且有可用免费额度，单次调用 dsh Step 5")
+    c.add_argument(
+        "--send",
+        action="store_true",
+        help="确认可分享、有可用免费额度且 ACP profile 已证明零工具；默认禁用",
+    )
     c = command("submit", "交回自定义任务的 UTF-8 文本产物", "file", uid=True, actor=True)
     c.add_argument("--summary", required=True)
     c = command("verify", "登记独立复核实测记录", uid=True, actor=True)
@@ -142,6 +146,7 @@ def amount(kind, value):
     if kind in ("income", "cost"):
         require(re.fullmatch(r"[0-9]{1,11}(?:\.[0-9]{1,2})?", value), "金额需为非负数，最多两位小数")
         return int(Decimal(value) * 100)
+    require(re.fullmatch(r"[0-9]+", value), "分钟与 Token 需为非负整数")
     return int(value)
 
 
@@ -238,6 +243,7 @@ def dispatch(a, e):
         print("可用内存", f"{memory} MB" if memory is not None else "当前系统无法读取")
         print("公开检索", encode(policy.discovery))
         print("PI", *policy.leaders, "· 交接角色", *policy.workers)
+        print("自动发送", "已配置开启（需自行确认零工具）" if policy.allow_send else "默认禁用")
         print("dsh", shutil.which("dsh") or "未发现", "· agy", shutil.which("agy") or "未发现")
         print("命令存在不代表已授权或有余额。默认不调用外部模型。")
         print("策略", encode(policy.limits))
