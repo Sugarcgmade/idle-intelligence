@@ -141,6 +141,7 @@ def validate_schema(db):
             "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
         ).fetchone()["sql"]
         structure = normalized_sql(table_sql)
+        require("withoutrowid" not in structure, "状态库结构不兼容，未修改原文件")
         require("deferrable" not in structure, "状态库结构不兼容，未修改原文件")
         if table == "receipt":
             require("check(amount>=0)" in structure, "状态库结构不兼容，未修改原文件")

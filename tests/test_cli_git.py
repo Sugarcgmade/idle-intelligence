@@ -263,6 +263,16 @@ class Integration(Case):
         self.assertLessEqual(len(spec["title"]), 140)
         self.assertTrue(self.engine.add(spec, "scan")[1])
 
+    def test_scan_rejects_documents_with_terminal_controls(self):
+        repo = self.base / "control-repo"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "README.md").write_text("[bad](gone\x1b.md)\n", encoding="utf-8")
+        git(repo, "add", "--", "README.md")
+        git(repo, "commit", "-qm", "Add control character")
+        with self.assertRaisesRegex(ValueError, "控制字符"):
+            self.new(scan(repo, self.policy))
+
     def test_snapshot_keeps_local_changes(self):
         self.new()
         docs = documents(self.store, self.store.tasks())
@@ -636,8 +646,24 @@ class Integration(Case):
     def test_policy_defaults_auto_send_to_disabled(self):
         text = (ROOT / "config" / "policy.toml").read_text(encoding="utf-8")
         path = self.base / "policy.toml"
-        path.write_text(text.replace("allow_send = false\n", ""), encoding="utf-8")
+        changed = text.replace("allow_send = false\n", "")
+        self.assertNotEqual(changed, text)
+        path.write_text(changed, encoding="utf-8")
         self.assertFalse(Policy.load(path).allow_send)
+
+    def test_cli_parser_uses_chinese_errors_and_stable_exit_codes(self):
+        help_text = self.cli("--help")
+        self.assertIn("用法:", help_text)
+        self.assertIn("选项:", help_text)
+        self.assertIn("显示版本号并退出", help_text)
+        self.assertNotIn("usage:", help_text)
+        self.assertIn("无效整数", self.cli("run", "--limit", "nope", expected=2))
+        self.assertIn("无效数值", self.cli("add", "research", "x", "--chance", "nope", expected=2))
+        self.assertNotIn("usage:", self.cli("run", "--limit", "nope", expected=2))
+        self.assertIn("无效选项", self.cli("unknown", expected=2))
+        self.assertIn("无法识别参数", self.cli("next", "extra", expected=2))
+        self.assertIn("选项不明确", self.cli("--h", expected=2))
+        self.assertIn("缺少必需参数", self.cli("plan", "1", expected=2))
 
     def test_all_functional_directories_have_guides(self):
         paths = [

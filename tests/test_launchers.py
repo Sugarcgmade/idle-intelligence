@@ -34,7 +34,7 @@ class Launchers(Case):
                 log.unlink(missing_ok=True)
                 proc = subprocess.run(
                     [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", str(project / filename)],
-                    cwd=project,
+                    cwd=ROOT.parent,
                     env=env,
                     capture_output=True,
                     timeout=15,

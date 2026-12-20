@@ -117,6 +117,17 @@ class StoreSafety(Case):
         with self.assertRaisesRegex(ValueError, "结构不兼容"):
             Store(target)
 
+    def test_schema_validation_rejects_without_rowid_receipt(self):
+        target = self.base / "target"
+        target.mkdir()
+        db = sqlite3.connect(target / "state.sqlite3")
+        db.executescript(
+            SCHEMA.replace("  note TEXT NOT NULL\n);", "  note TEXT NOT NULL\n) WITHOUT ROWID;")
+        )
+        db.close()
+        with self.assertRaisesRegex(ValueError, "结构不兼容"):
+            Store(target)
+
     def test_schema_validation_requires_foreign_key_actions(self):
         target = self.base / "target"
         target.mkdir()

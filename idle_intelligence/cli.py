@@ -27,14 +27,46 @@ from .store import Store
 from .worker import assist
 
 
+class ChineseArgumentParser(argparse.ArgumentParser):
+    def format_usage(self):
+        return super().format_usage().replace("usage:", "用法:")
+
+    def format_help(self):
+        text = super().format_help()
+        for old, new in (
+            ("usage:", "用法:"),
+            ("positional arguments:", "位置参数:"),
+            ("optional arguments:", "选项:"),
+            ("options:", "选项:"),
+            ("show this help message and exit", "显示此帮助并退出"),
+        ):
+            text = text.replace(old, new)
+        return text
+
+    def error(self, message):
+        message = re.sub(r"invalid int value: ('[^']*')", r"无效整数: \1", message)
+        message = re.sub(r"invalid float value: ('[^']*')", r"无效数值: \1", message)
+        message = re.sub(
+            r"invalid choice: ('[^']*') \(choose from ([^)]*)\)",
+            r"无效选项: \1（可选：\2）",
+            message,
+        )
+        message = message.replace("unrecognized arguments:", "无法识别参数:")
+        message = message.replace("the following arguments are required:", "缺少必需参数:")
+        message = message.replace("expected one argument", "需要一个值")
+        message = re.sub(r"ambiguous option: (.*?) could match (.*)", r"选项不明确: \1 可能匹配 \2", message)
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: 错误: {message}\n")
+
+
 def parser():
-    p = argparse.ArgumentParser(
+    p = ChineseArgumentParser(
         prog="python idle.py",
         description="闲置智能 · 本地任务、证据与交付",
         epilog="不带参数查看下一步。首次体验可运行 python idle.py demo --open。",
     )
     p.add_argument("--home", type=Path, default=DEFAULT_HOME, help="独立工作区目录，放在子命令之前")
-    p.add_argument("--version", action="version", version=__version__)
+    p.add_argument("--version", action="version", version=__version__, help="显示版本号并退出")
     cmds = p.add_subparsers(dest="cmd", title="可用命令", metavar="命令")
 
     def command(name, desc, *args, uid=False, actor=False, open_page=False):

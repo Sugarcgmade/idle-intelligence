@@ -4,6 +4,7 @@ import difflib
 import os
 import posixpath
 import re
+import unicodedata
 from collections import defaultdict
 from urllib.parse import quote, unquote
 
@@ -81,9 +82,10 @@ def validate(data):
         require(
             path.lower().endswith((".md", ".markdown"))
             and isinstance(content, str)
-            and "\x00" not in content,
-            "只支持 Markdown 文本",
+            and all(unicodedata.category(c) != "Cc" or c in "\t\n\r" for c in content),
+            "只支持无控制字符的 Markdown 文本",
         )
+        content.encode("utf-8")
 
 
 def inspect(data, documents):

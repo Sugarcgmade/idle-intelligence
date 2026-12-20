@@ -97,6 +97,27 @@ class Tracks(Case):
         with self.assertRaisesRegex(ValueError, "240"):
             insight.validate(data)
 
+    def test_insight_rejects_multiline_claims(self):
+        data = self.sample("insight")["data"]
+        for field in ("observation", "mechanism", "boundary"):
+            for separator in ("\n", "\r\n", "\u2028", "\u2029"):
+                broken = dict(data)
+                broken[field] = broken[field] + separator + "extra"
+                with self.subTest(field=field, separator=separator):
+                    with self.assertRaisesRegex(ValueError, "一行"):
+                        insight.validate(broken)
+        with self.assertRaisesRegex(ValueError, "一行"):
+            self.new(dict(self.sample("insight"), data=dict(data, observation="one\ntwo")))
+
+    def test_insight_strips_surrounding_line_separators_from_summary(self):
+        data = self.sample("insight")["data"]
+        for separator in ("\n", "\r", "\u2028", "\u2029"):
+            padded = dict(data, observation=separator + data["observation"] + separator)
+            insight.validate(padded)
+            result = insight.work(padded)
+            self.assertEqual(result["summary"], data["observation"].strip())
+            self.assertEqual(len(result["brief"].splitlines()), 3)
+
     def test_repair_respects_fences_fragment_and_ambiguity(self):
         data = {
             "files": ["a/readme.md", "b/reference.md", "c/x.md", "d/x.md"],
@@ -164,6 +185,20 @@ class Tracks(Case):
                 data = {"files": ["README.md", "docs/gone.md"], "documents": {"README.md": text}}
                 result = opensource.work(data)
                 self.assertEqual([item[1] for item in result["findings"]], expected_lines)
+
+    def test_opensource_rejects_control_characters_in_documents(self):
+        for control in ("\x1b", "\x7f", "\x85"):
+            data = {"files": ["README.md"], "documents": {"README.md": f"[bad](gone{control}.md)\n"}}
+            with self.subTest(control=control):
+                with self.assertRaisesRegex(ValueError, "控制字符"):
+                    opensource.validate(data)
+
+    def test_opensource_accepts_empty_documents_and_normal_whitespace(self):
+        for content in ("", "\t\r\n"):
+            data = {"files": ["README.md"], "documents": {"README.md": content}}
+            opensource.validate(data)
+            result = opensource.work(data)
+            self.assertTrue(opensource.check(data, result)[0])
 
     def test_bad_paths_and_extra_fields(self):
         for bad in ("../x", "a/../x", "/x", "C:/x", "x\nheader"):

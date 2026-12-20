@@ -120,17 +120,23 @@ class Engine:
         task = self.store.get(uid)
         require(expected is None or task["rev"] == expected, "交接期间任务已更新，原回答未写入")
         at(task, "working")
-        by = self._independent(by)
+        by = self._independent(task, by)
         result = {
             "summary": string(summary, "结论", 300),
             "body": text(body, "产物", self.policy.max_bytes, byte_limit=self.policy.max_bytes),
         }
         return self._submit(task, by, result)
 
-    def _independent(self, by, *excluded):
+    def _independent(self, task, by, *excluded):
         by = actor(by)
+        historical_pi = {task["plan"]["by"]} if task["plan"] else set()
+        historical_pi.update(
+            event["actor"]
+            for event in self.store.events(task["id"])
+            if event["action"] in ("planned", "prepared", "rescued")
+        )
         require(
-            by not in (*self.policy.leaders, "system", "python", *excluded),
+            by not in (*self.policy.leaders, *historical_pi, "system", "python", *excluded),
             "请使用独立角色，PI、执行者、验证者和审查人不得相互代签",
         )
         return by
@@ -145,7 +151,7 @@ class Engine:
         task = self.store.get(uid)
         at(task, "checking")
         require(task["data"] is None, "此任务需运行 run 做自动复核")
-        by = self._independent(by, task["executor"])
+        by = self._independent(task, by, task["executor"])
         evidence = text(evidence, "复核记录", self.policy.max_bytes, byte_limit=self.policy.max_bytes)
         require(
             evidence.split() != task["result"]["body"].split(),
@@ -163,7 +169,7 @@ class Engine:
         task = self.store.get(uid)
         require(expected is None or task["rev"] == expected, "交接期间任务已更新，原意见未写入")
         at(task, "review")
-        by = self._independent(by, task["executor"], task["proof"]["by"])
+        by = self._independent(task, by, task["executor"], task["proof"]["by"])
         require(type(ok) is bool, "审查需明确通过或拒绝")
         require(task["proof"]["digest"] == digest(task["result"]), "产物发生变化，不能沿用旧验证")
         task["review"] = dict(

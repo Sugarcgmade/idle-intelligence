@@ -46,6 +46,8 @@ python idle.py next
 | 看投入、收益与判断偏差 | `python idle.py stats` |
 | 查看全部命令和参数 | `python idle.py --help` / `python idle.py plan --help` |
 
+退出码：`0` 表示成功，`1` 表示业务、配置、I/O 或数据库错误，`2` 表示命令行参数语法错误，`130` 表示中断。全局参数 `--home` 必须放在子命令之前，例如 `python idle.py --home 路径 board`。
+
 `collect` 主动查询公开源。悬赏和开源来自 GitHub Issues，科研默认从 OpenAlex 查红外小目标检测，洞见从 Hacker News 近七天的科技讨论初筛。只存线索与来源链接，不抓取正文或执行内容。标签不保证有奖金，关键词不能保证选题非政治，入选前必须核对。连接失败时已保存的记录仍可用。
 
 ## 给简单任务分配模型

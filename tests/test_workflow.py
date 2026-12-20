@@ -105,6 +105,39 @@ class Workflow(Case):
         self.engine.review(uid, "neon", True, "counterargument")
         self.assertEqual(self.engine.decide(uid, "codex", "deliver", "ok")["stage"], "delivered")
 
+    def test_former_pi_cannot_take_independent_roles_after_policy_change(self):
+        uid = self.ready({"track": "research", "title": "manual"})
+        run(self.engine)
+        changed = Engine(self.store, replace(self.policy, leaders=("owner",)))
+        with self.assertRaisesRegex(ValueError, "独立角色"):
+            changed.submit(uid, "codex", "summary", "artifact")
+        self.engine.submit(uid, "step-5", "summary", "artifact")
+        with self.assertRaisesRegex(ValueError, "独立角色"):
+            changed.verify(uid, "codex", True, "independent evidence")
+        self.engine.verify(uid, "verifier", True, "independent evidence")
+        with self.assertRaisesRegex(ValueError, "独立角色"):
+            changed.review(uid, "codex", True, "independent review")
+
+    def test_all_historical_pi_roles_remain_excluded_after_rescue(self):
+        uid = self.checked()
+        self.engine.review(uid, "outside", False, "weak baseline")
+        self.engine.decide(uid, "owner", "rescue", "try again", "stronger baseline")
+        changed = Engine(self.store, replace(self.policy, leaders=("other",)))
+        run(changed)
+        for actor in ("codex", "owner"):
+            with self.subTest(actor=actor):
+                with self.assertRaisesRegex(ValueError, "独立角色"):
+                    changed.submit(uid, actor, "summary", "artifact")
+
+    def test_preparing_pi_remains_excluded_after_policy_change(self):
+        uid = self.ready({"track": "research", "title": "manual"})
+        owner = Engine(self.store, replace(self.policy, leaders=("owner",)))
+        owner.prepare(uid, "owner", self.sample()["data"])
+        changed = Engine(self.store, replace(self.policy, leaders=("other",)))
+        run(changed)
+        with self.assertRaisesRegex(ValueError, "独立角色"):
+            changed.review(uid, "owner", True, "independent review")
+
     def test_wrong_artifact_digest(self):
         uid = self.checked()
         self.engine.review(uid, "peer", True, "valid")

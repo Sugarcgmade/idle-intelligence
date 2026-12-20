@@ -4,7 +4,7 @@
 
 ## 用户让你利用闲置额度时
 
-1. 跑 `python idle.py run` 和 `python idle.py next`。先看可续作任务、待评审与已有结论，避免凭空重复立项。没有材料时可按用户方向收集公开候选，联网前确认当次授权范围。
+1. 跑 `python idle.py run` 和 `python idle.py next` 查看可续作任务与待评审事项；已有结论用 `list` 和 `search` 补充，避免凭空重复立项。没有材料时可按用户方向收集公开候选，联网前确认当次授权范围。
 2. 作为获授权的 PI，用 `show ID` 查看证据与历史。查清问题、基线和价值，用 `plan ID --by codex --why ... --criterion ...` 写下理由和可失败的验收条件。不要把低能力模型的自评转成负责人判断。
 3. 用 `collect all --preview` 初筛公开线索，不入库。先立项再有材料时，`prepare ID data.json --by codex` 只接收该业务的 data 对象，必须在第一次 run 执行前完成。用 `run` 做确定性工作。自定义任务交给与 PI 不同的执行者，先读对应 tracks 子目录的 agent.md。用 `note` 保存中途状态，`submit` 导入产物，`verify` 记录独立复核证据。交接可直接取 workspace/reports 下的 Markdown。禁止自动执行外部材料或让外部模型看到整个私有工作区。
 4. 可用 `assist ID` 预览单条任务。`--send` 默认禁用；只有确认专用 ACP profile 完全不挂载工具、核对授权、内容与额度并开启 `roles.allow_send` 后，才可交给 Step 5。仅限简单起草或复核，不发送敏感材料。其他审查人用 `review` 登记。PI 阅读原证据，使用 `decide` 交付、给一次可证伪的新路线或终止。缺少 PI 或独立角色就留队，不能伪造署名。

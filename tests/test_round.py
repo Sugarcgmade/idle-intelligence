@@ -261,11 +261,24 @@ class RealRound(Case):
             {"as_of": "tomorrow"},
             {"status": "confirmed"},
             {"probability": 1},
+            {"refs": ["https://example.org/a\nb", "https://example.org/c"]},
+            {"refs": ["https://example.org/a\tb", "https://example.org/c"]},
+            {"refs": ["https://example.org:bad/a", "https://example.org/c"]},
+            {"refs": [" https://example.org/a", "https://example.org/c"]},
+            {"refs": ["https://user@example.org/a", "https://example.org/c"]},
         ):
             with self.assertRaises(ValueError):
                 bounty.validate(dict(data, **change))
         self.assertEqual(self.store.get(self.checked(raw))["stage"], "review")
         self.assertEqual(self.store.receipts(), [])
+
+    def test_bounty_accepts_valid_explicit_ports_and_ipv6_sources(self):
+        data = parse(ROOT / "tracks/bounty/screen.json", self.policy)["data"]
+        for ref in ("https://example.org:443/a?x=1#frag", "https://[::1]:443/a"):
+            task = dict(data, refs=[ref, "https://example.org/other"])
+            bounty.validate(task)
+            result = bounty.work(task)
+            self.assertTrue(bounty.check(task, result)[0])
 
     def test_descriptive_pairing_preserves_sample_ids_and_withholds_inference(self):
         data = dict(

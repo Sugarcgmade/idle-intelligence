@@ -1,5 +1,6 @@
 """Expected compensation after fees and time, never booked as realized income."""
 
+import unicodedata
 from datetime import date
 from decimal import Decimal
 from urllib.parse import urlsplit
@@ -27,7 +28,16 @@ def validate(data):
         refs = data["refs"]
         require(isinstance(refs, list) and 2 <= len(refs) <= 12, "请附 2 至 12 条来源")
         for ref in refs:
-            parts = urlsplit(string(ref, "ref", 1000))
+            require(
+                isinstance(ref, str)
+                and not any(c.isspace() or unicodedata.category(c) == "Cc" for c in ref),
+                "来源需为无空白的公开 HTTPS 链接",
+            )
+            try:
+                parts = urlsplit(string(ref, "ref", 1000))
+                parts.port
+            except ValueError as exc:
+                raise ValueError("来源链接或端口无效") from exc
             require(
                 parts.scheme == "https" and parts.hostname and parts.username is None,
                 "来源需为公开 HTTPS 链接",

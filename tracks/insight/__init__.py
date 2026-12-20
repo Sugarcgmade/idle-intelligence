@@ -16,6 +16,8 @@ def validate(data):
         refs.add(ref)
         string(source["fact"], "fact", 1000)
     cleaned = {key: string(data[key], key, 160) for key in ("observation", "common", "mechanism", "boundary")}
+    for key in ("observation", "mechanism", "boundary"):
+        require(len(cleaned[key].splitlines()) == 1, "观察、机制和失效条件各须为一行")
     require(
         sum(len(cleaned[key]) for key in ("observation", "mechanism", "boundary")) + 2 <= 240,
         "观察、机制和失效条件三行合计不得超过 240 字符",
@@ -30,7 +32,7 @@ def work(data):
         f"本地短文草稿\n\n{brief}\n\n常见解释\n\n{data['common']}\n\n来源与摘记\n\n{refs}"
         "\n\n机制是假说。原始材料、替代解释与反例的核查结论见独立审查。未自动发布。"
     )
-    return {"summary": data["observation"], "body": body, "brief": brief}
+    return {"summary": data["observation"].strip(), "body": body, "brief": brief}
 
 
 def check(data, result):
