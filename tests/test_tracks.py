@@ -79,6 +79,24 @@ class Tracks(Case):
             with self.assertRaises(ValueError):
                 insight.validate(dict(data, **change))
 
+    def test_insight_validation_matches_three_line_limit(self):
+        data = dict(
+            self.sample("insight")["data"],
+            observation="观" * 80,
+            mechanism="机" * 80,
+            boundary="界" * 80,
+        )
+        with self.assertRaisesRegex(ValueError, "240"):
+            insight.validate(data)
+        data["boundary"] = "界" * 78
+        insight.validate(data)
+        draft = insight.work(data)
+        self.assertEqual(len(draft["brief"]), 240)
+        self.assertTrue(insight.check(data, draft)[0])
+        data["boundary"] = "界" * 79
+        with self.assertRaisesRegex(ValueError, "240"):
+            insight.validate(data)
+
     def test_repair_respects_fences_fragment_and_ambiguity(self):
         data = {
             "files": ["a/readme.md", "b/reference.md", "c/x.md", "d/x.md"],
@@ -96,6 +114,19 @@ class Tracks(Case):
         self.assertTrue(opensource.check(data, result)[0])
         result["patch"] = "unexpected"
         self.assertFalse(opensource.check(data, result)[0])
+
+    def test_link_lookup_respects_case_insensitive_filesystems(self):
+        data = {
+            "files": ["docs/Guide.md"],
+            "documents": {"README.md": "[guide](docs/guide.md)\n"},
+        }
+        with patch("tracks.opensource.os.path.normcase", side_effect=lambda value: value.casefold()):
+            result = opensource.work(data)
+        self.assertEqual(result["findings"], [])
+        self.assertEqual(result["patch"], "")
+        with patch("tracks.opensource.os.path.normcase", side_effect=lambda value: value):
+            result = opensource.work(data)
+        self.assertEqual(len(result["findings"]), 1)
 
     def test_bad_paths_and_extra_fields(self):
         for bad in ("../x", "a/../x", "/x", "C:/x", "x\nheader"):
@@ -134,6 +165,12 @@ class Tracks(Case):
             {"title": "Improve memory", "html_url": "https://github.com/r/r/issues/1", "state": "open"}
         ]
         self.assertEqual(len(candidates("opensource", 2, lambda _: {"items": records})), 1)
+        malformed = [
+            dict(records[0], title="Bad IPv6", html_url="https://[::1"),
+            dict(records[0], title="Bad whitespace", html_url="https://github.com/r/r/issues/2\n"),
+        ]
+        result = candidates("opensource", 3, lambda _: {"items": [*records, *malformed]})
+        self.assertEqual([item["title"] for item in result], ["Improve memory"])
         for change in (
             {"state": "closed"},
             {"html_url": "http://localhost:9010"},
@@ -160,3 +197,8 @@ class Tracks(Case):
         uid, created = self.engine.add(spec, "公开发现")
         self.assertTrue(created)
         self.assertEqual(self.engine.add(dict(spec, title="edited"), "公开发现"), (uid, False))
+
+    def test_control_characters_are_rejected(self):
+        for field, value in (("title", "bad\x7f"), ("brief", "bad\x85")):
+            with self.assertRaisesRegex(ValueError, "控制字符"):
+                self.new(dict(self.sample(), **{field: value}))

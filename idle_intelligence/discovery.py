@@ -104,7 +104,12 @@ def candidates(track, count, loader=fetch, **settings):
             )
         if not isinstance(source, str) or len(source) > 1000:
             continue
-        parts = urlsplit(source)
+        if any(c.isspace() for c in source):
+            continue
+        try:
+            parts = urlsplit(source)
+        except ValueError:
+            continue
         hosts = {"research": {"doi.org", "openalex.org"}, "insight": {"news.ycombinator.com"}}
         if parts.scheme != "https" or parts.netloc not in hosts.get(track, {"github.com"}):
             continue

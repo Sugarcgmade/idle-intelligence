@@ -38,6 +38,142 @@ CREATE INDEX IF NOT EXISTS receipt_task ON receipt(task);
 PRAGMA user_version = 1;
 """
 
+TABLE_COLUMNS = {
+    "task": (
+        ("id", "INTEGER", 0, 1),
+        ("fingerprint", "TEXT", 1, 0),
+        ("revision", "INTEGER", 1, 0),
+        ("body", "TEXT", 1, 0),
+    ),
+    "event": (
+        ("seq", "INTEGER", 0, 1),
+        ("task", "INTEGER", 1, 0),
+        ("revision", "INTEGER", 1, 0),
+        ("at", "TEXT", 1, 0),
+        ("actor", "TEXT", 1, 0),
+        ("action", "TEXT", 1, 0),
+        ("note", "TEXT", 1, 0),
+        ("detail", "TEXT", 1, 0),
+    ),
+    "receipt": (
+        ("ref", "TEXT", 1, 1),
+        ("task", "INTEGER", 1, 0),
+        ("kind", "TEXT", 1, 0),
+        ("amount", "INTEGER", 1, 0),
+        ("note", "TEXT", 1, 0),
+    ),
+}
+UNIQUE_INDEXES = {
+    "task": {("fingerprint",)},
+    "event": {("task", "revision")},
+    "receipt": {("ref",)},
+}
+FOREIGN_KEYS = {
+    "task": set(),
+    "event": {("task", "task", "id", "NO ACTION", "NO ACTION", "NONE")},
+    "receipt": {("task", "task", "id", "NO ACTION", "NO ACTION", "NONE")},
+}
+
+
+def normalized_sql(sql):
+    result = []
+    index = 0
+    while index < len(sql):
+        if sql.startswith("--", index):
+            end = sql.find("\n", index + 2)
+            index = len(sql) if end < 0 else end + 1
+            result.append(" ")
+        elif sql.startswith("/*", index):
+            end = sql.find("*/", index + 2)
+            index = len(sql) if end < 0 else end + 2
+            result.append(" ")
+        elif sql[index] == "'":
+            index += 1
+            while index < len(sql):
+                if sql[index] == "'":
+                    if index + 1 < len(sql) and sql[index + 1] == "'":
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                index += 1
+            result.append(" ")
+        elif sql[index] in ('"', "`", "["):
+            closing = "]" if sql[index] == "[" else sql[index]
+            index += 1
+            value = []
+            while index < len(sql):
+                if sql[index] == closing:
+                    if index + 1 < len(sql) and sql[index + 1] == closing:
+                        value.append(closing)
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                value.append(sql[index])
+                index += 1
+            result.extend(value)
+        else:
+            result.append(sql[index])
+            index += 1
+    return "".join("".join(result).lower().split())
+
+
+def validate_schema(db):
+    tables = {
+        row["name"]
+        for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'"
+        )
+    }
+    require(tables == TABLE_COLUMNS.keys(), "状态库结构不兼容，未修改原文件")
+    require(
+        not db.execute("SELECT 1 FROM sqlite_master WHERE type IN ('view','trigger') LIMIT 1").fetchone(),
+        "状态库结构不兼容，未修改原文件",
+    )
+    for table, expected in TABLE_COLUMNS.items():
+        table_sql = db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()["sql"]
+        structure = normalized_sql(table_sql)
+        require("deferrable" not in structure, "状态库结构不兼容，未修改原文件")
+        if table == "receipt":
+            require("check(amount>=0)" in structure, "状态库结构不兼容，未修改原文件")
+        columns = tuple(
+            (row["name"], row["type"].upper(), row["notnull"], row["pk"])
+            for row in db.execute(f"PRAGMA table_info({table})")
+        )
+        require(columns == expected, "状态库结构不兼容，未修改原文件")
+        foreign = {
+            (
+                row["from"],
+                row["table"],
+                row["to"],
+                row["on_update"].upper(),
+                row["on_delete"].upper(),
+                row["match"].upper(),
+            )
+            for row in db.execute(f"PRAGMA foreign_key_list({table})")
+        }
+        require(foreign == FOREIGN_KEYS[table], "状态库结构不兼容，未修改原文件")
+        indexes = []
+        for row in db.execute(f"PRAGMA index_list({table})"):
+            index_name = row["name"].replace('"', '""')
+            columns_in_index = tuple(
+                item["name"]
+                for item in db.execute(f'PRAGMA index_info("{index_name}")')
+            )
+            indexes.append((row["name"], bool(row["unique"]), bool(row["partial"]), columns_in_index))
+        unique = {
+            columns for _, is_unique, partial, columns in indexes if is_unique and not partial
+        }
+        require(unique == UNIQUE_INDEXES[table], "状态库结构不兼容，未修改原文件")
+        if table == "receipt":
+            require(
+                ("receipt_task", False, False, ("task",)) in indexes,
+                "状态库结构不兼容，未修改原文件",
+            )
+
 
 def now():
     return datetime.now(UTC).isoformat(timespec="seconds")
@@ -52,9 +188,29 @@ class Store:
             self.db.execute("PRAGMA foreign_keys=ON")
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
             require(version in (0, 1), "状态库版本较新，请使用匹配的版本打开")
-            if not version:
-                self.db.executescript(SCHEMA)
-        except Exception:
+            if version == 1:
+                validate_schema(self.db)
+            else:
+                self.db.execute("BEGIN IMMEDIATE")
+                try:
+                    version = self.db.execute("PRAGMA user_version").fetchone()[0]
+                    require(version in (0, 1), "状态库版本较新，请使用匹配的版本打开")
+                    objects = self.db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1"
+                    ).fetchone()
+                    if objects:
+                        validate_schema(self.db)
+                        self.db.execute("PRAGMA user_version=1")
+                    else:
+                        for statement in SCHEMA.split(";"):
+                            if statement.strip():
+                                self.db.execute(statement)
+                        validate_schema(self.db)
+                    self.db.commit()
+                except BaseException:
+                    self.db.rollback()
+                    raise
+        except BaseException:
             self.db.close()
             raise
 
@@ -156,12 +312,22 @@ class Store:
     def backup(self):
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         path = self.home / "backups" / f"state-{stamp}.sqlite3"
-        path.touch(exist_ok=False)
-        target = sqlite3.connect(path)
+        created = False
         try:
-            self.db.backup(target)
-            require(target.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "备份完整性检查失败")
-            require(not target.execute("PRAGMA foreign_key_check").fetchall(), "备份关联检查失败")
-        finally:
-            target.close()
+            with path.open("xb"):
+                created = True
+            target = sqlite3.connect(path)
+            try:
+                self.db.backup(target)
+                require(target.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "备份完整性检查失败")
+                require(not target.execute("PRAGMA foreign_key_check").fetchall(), "备份关联检查失败")
+            finally:
+                target.close()
+        except BaseException:
+            try:
+                if created:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         return path

@@ -15,9 +15,12 @@ def validate(data):
         require(ref not in refs, "来源重复，请补充独立证据")
         refs.add(ref)
         string(source["fact"], "fact", 1000)
-    for key in ("observation", "common", "mechanism", "boundary"):
-        string(data[key], key, 160)
-    require(data["mechanism"].strip() != data["common"].strip(), "替代解释与通常解释重复")
+    cleaned = {key: string(data[key], key, 160) for key in ("observation", "common", "mechanism", "boundary")}
+    require(
+        sum(len(cleaned[key]) for key in ("observation", "mechanism", "boundary")) + 2 <= 240,
+        "观察、机制和失效条件三行合计不得超过 240 字符",
+    )
+    require(cleaned["mechanism"] != cleaned["common"], "替代解释与通常解释重复")
 
 
 def work(data):

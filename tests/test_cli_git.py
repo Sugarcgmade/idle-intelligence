@@ -1,10 +1,12 @@
 import json
+import shutil
 import subprocess
 import sys
 
+from idle_intelligence import __version__
 from idle_intelligence.cli import amount
 from idle_intelligence.demo import demo
-from idle_intelligence.gitops import git, history_log, scan, snapshot
+from idle_intelligence.gitops import git, history_log, scan, scan_title, snapshot
 from idle_intelligence.policy import ROOT, Policy
 from idle_intelligence.reports import dashboard, documents, export, markdown
 from idle_intelligence.store import Store
@@ -12,9 +14,9 @@ from tests.support import Case
 
 
 class Integration(Case):
-    def cli(self, *args, expected=0):
+    def cli(self, *args, home=None, expected=0):
         proc = subprocess.run(
-            [sys.executable, str(ROOT / "idle.py"), "--home", str(self.home), *args],
+            [sys.executable, str(ROOT / "idle.py"), "--home", str(home or self.home), *args],
             capture_output=True,
             cwd=self.base,
             encoding="utf-8",
@@ -47,6 +49,47 @@ class Integration(Case):
         self.cli("read", "1")
         self.assertNotIn("¥20.00", self.cli("inbox"))
         self.assertTrue((self.home / "reports/task-0001.md").exists())
+
+    def test_cli_operational_commands(self):
+        self.assertIn("Python", self.cli("doctor"))
+        self.assertIn("暂无待办", self.cli("next"))
+        self.assertIn(__version__, self.cli("--version"))
+        self.cli("add", "insight", "smoke task")
+        self.assertIn("smoke task", self.cli("list"))
+        self.assertIn("smoke task", self.cli("next"))
+        self.cli("plan", "1", "--by", "codex", "--why", "test", "--criterion", "measure")
+        self.cli("pause", "1", "--reason", "wait")
+        self.assertIn("已暂停", self.cli("show", "1"))
+        self.cli("resume", "1", "--reason", "continue")
+        self.assertIn("处理 1 项", self.cli("run"))
+        self.cli("board")
+        self.assertIn("备份已校验", self.cli("backup"))
+        self.assertIn("本地报告版本", self.cli("snapshot"))
+        self.assertIn("Save local task reports", self.cli("history"))
+        self.assertIn("未找到任务", self.cli("show", "999", expected=1))
+        invalid = self.base / "invalid.json"
+        invalid.write_bytes(b"\xff")
+        self.assertIn("未完成", self.cli("import", str(invalid), expected=1))
+
+    def test_backup_restores_into_a_clean_workspace(self):
+        uid = self.delivered()
+        self.engine.feedback(uid, "sale", "income", 1234, "received")
+        self.engine.mark_read(uid)
+        headline = self.store.get(uid)["decision"]["headline"]
+        backup = self.store.backup()
+        restored = self.base / "restored"
+        restored.mkdir()
+        shutil.copy2(backup, restored / "state.sqlite3")
+        self.cli("board", home=restored)
+        page = (restored / "reports" / "index.html").read_text(encoding="utf-8")
+        self.assertIn(headline, page)
+        self.assertNotIn("演示数据", page)
+        with Store(restored) as store:
+            task = store.get(uid)
+            self.assertTrue(task["read"])
+            self.assertEqual(task["stage"], "delivered")
+            self.assertEqual(store.receipts()[0]["amount"], 1234)
+            self.assertTrue(any(event["action"] == "read" for event in store.events(uid)))
 
     def test_amounts_are_exact(self):
         for value in ("-1", "1.234", "1e2", "NaN", "inf", "", None):
@@ -119,6 +162,23 @@ class Integration(Case):
         self.assertNotEqual(snapshot(self.store, documents(self.store, self.store.tasks())), commit)
         self.assertEqual(len(history_log(self.store).splitlines()), 2)
         self.assertEqual(git(self.home / "history", "remote"), "")
+
+    def test_scan_title_stays_within_input_limit(self):
+        title = scan_title("仓" * 141 + "\nname", "abcdef123456")
+        self.assertLessEqual(len(title), 140)
+        self.assertNotIn("\n", title)
+        self.assertTrue(title.endswith(" · 检查文档链接 abcdef12"))
+
+    def test_scan_accepts_repository_name_at_previous_title_limit(self):
+        repo = self.base / ("r" * 123)
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "README.md").write_text("[guide](guide.md)\n", encoding="utf-8")
+        git(repo, "add", "--", "README.md")
+        git(repo, "commit", "-qm", "Add example")
+        spec = scan(repo, self.policy)
+        self.assertLessEqual(len(spec["title"]), 140)
+        self.assertTrue(self.engine.add(spec, "scan")[1])
 
     def test_snapshot_keeps_local_changes(self):
         self.new()

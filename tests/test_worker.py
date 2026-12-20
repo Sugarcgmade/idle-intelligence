@@ -1,6 +1,10 @@
 import asyncio
 import json
+import os
+import sys
+import textwrap
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -17,6 +21,63 @@ from tests.support import Case
 
 
 class Worker(Case):
+    def assert_fake_acp_failure(self, scenario, message):
+        uid = self.checked()
+        before = self.store.get(uid)
+        script = self.base / "fake_dsh.py"
+        script.write_text(
+            textwrap.dedent(
+                """\
+                import os
+                import time
+                from pathlib import Path
+
+                Path(os.environ["IDLE_TEST_LOG"]).write_text(os.getcwd(), encoding="utf-8")
+                scenario = os.environ["IDLE_TEST_SCENARIO"]
+                if scenario == "malformed":
+                    print("not-json", flush=True)
+                elif scenario == "timeout":
+                    time.sleep(30)
+                """
+            ),
+            encoding="utf-8",
+        )
+        log = self.base / "fake-dsh-cwd.txt"
+        processes = []
+        real_create = asyncio.create_subprocess_exec
+        real_wait = asyncio.wait_for
+
+        async def spawn(*args, **kwargs):
+            process = await real_create(sys.executable, str(script), *args[1:], **kwargs)
+            processes.append(process)
+            return process
+
+        async def fast_wait(awaitable, timeout):
+            return await real_wait(awaitable, 0.2 if timeout > 4 else timeout)
+
+        with (
+            patch.dict(os.environ, {"IDLE_TEST_SCENARIO": scenario, "IDLE_TEST_LOG": str(log)}),
+            patch("idle_intelligence.worker.shutil.which", return_value="dsh"),
+            patch("idle_intelligence.worker.asyncio.create_subprocess_exec", side_effect=spawn),
+            patch("idle_intelligence.worker.asyncio.wait_for", side_effect=fast_wait),
+            self.assertRaisesRegex(ValueError, message),
+        ):
+            assist(self.engine, uid, "step-5", True)
+        after = self.store.get(uid)
+        self.assertEqual((after["stage"], after["rev"]), (before["stage"], before["rev"]))
+        self.assertEqual(len(processes), 1)
+        self.assertIsNotNone(processes[0].returncode)
+        self.assertFalse(Path(log.read_text(encoding="utf-8")).exists())
+
+    def test_real_subprocess_eof_leaves_task_unchanged_and_cleans_temp(self):
+        self.assert_fake_acp_failure("eof", "dsh 未完成响应")
+
+    def test_real_subprocess_malformed_output_leaves_task_unchanged(self):
+        self.assert_fake_acp_failure("malformed", "格式有变化")
+
+    def test_real_subprocess_timeout_kills_process_and_cleans_temp(self):
+        self.assert_fake_acp_failure("timeout", "超时")
+
     def test_no_call_when_budget_is_zero_or_track_disabled(self):
         uid = self.checked()
         with patch("idle_intelligence.worker.call_step5") as caller:

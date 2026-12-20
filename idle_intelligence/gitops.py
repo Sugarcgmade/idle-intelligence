@@ -11,6 +11,12 @@ from .rounds import archive_round
 from .scheduler import exclusive
 
 
+def scan_title(repo_name, commit):
+    suffix = f" · 检查文档链接 {commit[:8]}"
+    label = " ".join(repo_name.split()) or "本地仓库"
+    return label[: 140 - len(suffix)].rstrip() + suffix
+
+
 def git(cwd, *args, optional=False, max_bytes=1_000_000):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(
@@ -78,7 +84,7 @@ def scan(path, policy):
     require(documents, "HEAD 中没有可检查的 Markdown 文档")
     return {
         "track": "opensource",
-        "title": f"{repo.name} · 检查文档链接 {commit[:8]}",
+        "title": scan_title(repo.name, commit),
         "data": {"commit": commit, "files": files, "documents": documents},
     }
 

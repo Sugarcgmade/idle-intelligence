@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import unicodedata
 
 from tracks import MODULES
 from tracks.fields import integer, keys, number, require, string
@@ -15,8 +16,20 @@ def linked(path):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
 
 
+def plain_file(path):
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISREG(info.st_mode)
+        and info.st_nlink == 1
+        and not bool(getattr(info, "st_file_attributes", 0) & 0x400)
+    )
+
+
 def read_text(path, limit):
-    require(not linked(path) and path.is_file(), f"{path.name} 需为普通文件")
+    require(plain_file(path), f"{path.name} 需为无链接的普通文件")
     with path.open("rb") as stream:
         raw = stream.read(limit + 1)
     require(len(raw) <= limit, f"{path.name} 超出 {limit // 1024} KB，请缩小输入")
@@ -83,5 +96,5 @@ def prepare_home(home):
             folder.mkdir(exist_ok=True)
     db = home / "state.sqlite3"
     if os.path.lexists(db):
-        require(not linked(db) and db.is_file(), "状态库路径异常，已停止写入")
+        require(plain_file(db), "状态库路径异常，已停止写入")
     return db

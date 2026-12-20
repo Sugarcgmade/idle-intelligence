@@ -33,6 +33,12 @@ class Case(unittest.TestCase):
     def sample(self, track="research"):
         return parse(ROOT / "tracks" / track / "example.json", self.policy)
 
+    def hardlink(self, source, target):
+        try:
+            os.link(source, target)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"当前文件系统不支持硬链接：{exc}")
+
     def new(self, raw=None):
         return self.engine.add(raw or self.sample())[0]
 

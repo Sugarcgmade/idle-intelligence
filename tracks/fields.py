@@ -1,6 +1,7 @@
 """Shared validation for untrusted data."""
 
 import math
+import unicodedata
 
 
 def require(condition, message):
@@ -10,7 +11,10 @@ def require(condition, message):
 
 def string(value, name, limit=2000):
     require(isinstance(value, str) and 0 < len(value.strip()) <= limit, f"{name} 需填写 1–{limit} 个字符")
-    require(all(c >= " " or c in "\t\n\r" for c in value), f"{name} 含控制字符")
+    require(
+        all(unicodedata.category(c) != "Cc" or c in "\t\n\r" for c in value),
+        f"{name} 含控制字符",
+    )
     value.encode("utf-8")
     return value.strip()
 

@@ -2,7 +2,10 @@
 
 import os
 import re
+import shutil
+import tempfile
 from datetime import date
+from pathlib import Path
 
 from tracks.fields import require
 
@@ -79,8 +82,14 @@ def archive_round(history, home, name, max_bytes):
         changes = sorted(f for f in data.keys() | prior.keys() if data.get(f) != prior.get(f))
         require(not changes, f"该轮次已归档，以下材料有变化，请另建轮次 {'、'.join(changes)}")
     else:
-        folder.mkdir(parents=True)
-        for filename, content in data.items():
-            with (folder / filename).open("xb") as stream:
-                stream.write(content)
+        parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(dir=parent, prefix=f".{name}-"))
+        try:
+            for filename, content in data.items():
+                with (staging / filename).open("xb") as stream:
+                    stream.write(content)
+            staging.rename(folder)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
     return {f"rounds/{name}/{filename}": content for filename, content in data.items()}

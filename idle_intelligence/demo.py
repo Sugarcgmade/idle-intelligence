@@ -1,11 +1,13 @@
 """Deterministic fixtures. This is the only simulated review path."""
 
+import os
 from dataclasses import replace
 
 from tracks import MODULES
+from tracks.fields import require
 
 from .engine import Engine
-from .inputs import linked, parse
+from .inputs import linked, parse, plain_file
 from .policy import ROOT
 from .reports import export
 from .scheduler import run
@@ -14,10 +16,13 @@ from .store import Store
 
 def demo(home, policy):
     folder = home / "demo"
-    if folder.is_symlink() or (folder.exists() and (linked(folder) or not (folder / ".demo").is_file())):
+    marker = folder / ".demo"
+    if folder.is_symlink() or (folder.exists() and (linked(folder) or not plain_file(marker))):
         raise ValueError("demo 目录非本程序生成，请更换演示工作区")
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / ".demo").touch()
+    if os.path.lexists(marker):
+        require(plain_file(marker), "demo 标记异常")
+    marker.touch(exist_ok=True)
     policy = replace(policy, leaders=("demo-pi",))
     with Store(folder) as store:
         engine = Engine(store, policy)

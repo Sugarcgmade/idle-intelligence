@@ -9,14 +9,14 @@ from pathlib import Path
 from tracks.fields import integer, require
 
 from .engine import TERMINAL
-from .inputs import linked, parse
+from .inputs import linked, parse, plain_file
 
 
 @contextmanager
 def exclusive(home, name="run"):
     lockfile = home / f".{name}.lock"
     if os.path.lexists(lockfile):
-        require(not linked(lockfile), "锁文件异常")
+        require(plain_file(lockfile), "锁文件异常")
     with lockfile.open("a+b") as lock:
         if not lock.tell():
             lock.write(b"0")

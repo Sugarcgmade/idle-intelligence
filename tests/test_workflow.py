@@ -59,13 +59,12 @@ class Workflow(Case):
 
     def test_failed_proof_blocks_delivery(self):
         raw = self.sample("insight")
-        raw["data"]["boundary"] = "a" * 160
-        raw["data"]["observation"] = "b" * 160
-        uid = self.checked(raw)
+        with patch("tracks.insight.check", return_value=(False, "failed proof")):
+            uid = self.checked(raw)
         self.assertEqual(self.store.get(uid)["stage"], "decision")
         with self.assertRaises(ValueError):
             self.engine.decide(uid, "owner", "deliver", "invalid")
-        self.assertEqual(self.engine.decide(uid, "codex", "stop", "too long")["stage"], "closed")
+        self.assertEqual(self.engine.decide(uid, "codex", "stop", "failed proof")["stage"], "closed")
 
     def test_rescue_requires_new_work_and_fresh_proof(self):
         uid = self.checked()
@@ -164,6 +163,35 @@ class Workflow(Case):
         self.assertEqual(
             db.execute("SELECT revision FROM task").fetchone()[0], self.store.get(uid)["rev"] - 1
         )
+
+    def test_failed_backup_leaves_no_partial_file(self):
+        with patch("idle_intelligence.store.sqlite3.connect", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.store.backup()
+        self.assertEqual(list((self.home / "backups").iterdir()), [])
+
+    def test_interrupted_backup_leaves_no_partial_file(self):
+        with patch("idle_intelligence.store.sqlite3.connect", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.store.backup()
+        self.assertEqual(list((self.home / "backups").iterdir()), [])
+
+    def test_failed_integrity_check_leaves_no_backup(self):
+        class FailedIntegrityConnection(sqlite3.Connection):
+            def execute(self, sql, *args, **kwargs):
+                if sql == "PRAGMA integrity_check":
+                    return type("Result", (), {"fetchone": lambda self: ("bad",)})()
+                return super().execute(sql, *args, **kwargs)
+
+        real_connect = sqlite3.connect
+
+        def connect(path, *args, **kwargs):
+            return real_connect(path, *args, factory=FailedIntegrityConnection, **kwargs)
+
+        with patch("idle_intelligence.store.sqlite3.connect", side_effect=connect):
+            with self.assertRaisesRegex(ValueError, "完整性检查失败"):
+                self.store.backup()
+        self.assertEqual(list((self.home / "backups").iterdir()), [])
 
     def test_explicit_lock_rejects_second_batch(self):
         with exclusive(self.home), self.assertRaisesRegex(ValueError, "已有批次"):

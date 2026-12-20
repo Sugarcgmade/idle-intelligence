@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stdout
 from io import StringIO
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -12,7 +13,7 @@ from idle_intelligence.inputs import parse
 from idle_intelligence.metrics import metrics
 from idle_intelligence.policy import ROOT, digest
 from idle_intelligence.reports import dashboard, documents, export
-from idle_intelligence.rounds import latest_round, read_round, round_key
+from idle_intelligence.rounds import archive_round, latest_round, read_round, round_key
 from idle_intelligence.scheduler import run
 from tests.support import Case
 from tracks import bounty, insight, research
@@ -142,6 +143,23 @@ class RealRound(Case):
             snapshot(self.store, docs, round_name=name)
         self.assertEqual(git(history, "status", "--porcelain"), "")
         self.assertEqual((history / path).read_bytes(), "本地材料\r\n".encode())
+
+    def test_interrupted_round_archive_leaves_no_partial_history(self):
+        name = "2026-02-01"
+        self.round_dir(name)
+        history = self.base / "history"
+        real_open = Path.open
+
+        def fail_material_write(path, mode="r", *args, **kwargs):
+            if mode == "xb" and path.name == "research-input.json":
+                raise OSError("disk full")
+            return real_open(path, mode, *args, **kwargs)
+
+        with patch("pathlib.Path.open", fail_material_write):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                archive_round(history, self.home, name, 200)
+        self.assertFalse((history / "rounds" / name).exists())
+        self.assertEqual(list((history / "rounds").iterdir()), [])
 
     def test_round_refuses_unrelated_files_links_and_invalid_text(self):
         name = "2026-02-01"

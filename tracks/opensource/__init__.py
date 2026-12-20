@@ -1,6 +1,7 @@
 """Inspect relative Markdown links without loading any file named by input."""
 
 import difflib
+import os
 import posixpath
 import re
 from collections import defaultdict
@@ -43,6 +44,7 @@ def validate(data):
 
 def inspect(data, documents):
     known = set(data["files"])
+    known_paths = {os.path.normcase(path) for path in known}
     by_name = defaultdict(list)
     for path in known:
         by_name[posixpath.basename(path).casefold()].append(path)
@@ -77,7 +79,7 @@ def inspect(data, documents):
                 if not target.lower().endswith((".md", ".markdown")):
                     return match[0]
                 checked += 1
-                if target in known:
+                if os.path.normcase(target) in known_paths:
                     return match[0]
                 candidates = by_name[posixpath.basename(target).casefold()]
                 suggestion = None
