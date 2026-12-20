@@ -6,10 +6,12 @@ import re
 import shutil
 import subprocess
 import sys
+from contextlib import redirect_stdout
+from io import StringIO
 from unittest.mock import patch
 
 from idle_intelligence import __version__, gitops
-from idle_intelligence.cli import amount
+from idle_intelligence.cli import amount, print_task, printable, terminal_text
 from idle_intelligence.demo import demo
 from idle_intelligence.gitops import git, head_blob, history_log, scan, scan_title, snapshot
 from idle_intelligence.policy import ROOT, Policy
@@ -117,6 +119,19 @@ class Integration(Case):
         self.assertEqual(amount("income", "0.29"), 29)
         self.assertEqual(amount("minutes", "19"), 19)
 
+    def test_terminal_output_sanitizes_control_characters(self):
+        self.assertEqual(printable("a\x1bb\nc\x7fd"), "a b c d")
+        self.assertEqual(terminal_text("a\x1b\nb\tc\u202ed"), "a \nb\tc d")
+
+    def test_print_task_sanitizes_terminal_controls(self):
+        uid = self.new({"track": "research", "title": "a\tb\u202ec"})
+        output = StringIO()
+        with redirect_stdout(output):
+            print_task(self.store.get(uid))
+        self.assertNotIn("\t", output.getvalue())
+        self.assertNotIn("\u202e", output.getvalue())
+        self.assertIn("a b c", output.getvalue())
+
     def test_cli_manual_and_memory(self):
         self.cli("add", "research", "配对分析", "--brief", "素材")
         self.cli("plan", "1", "--why", "test", "--criterion", "measurement", "--by", "owner")
@@ -132,6 +147,25 @@ class Integration(Case):
         self.cli("add", "insight", "new")
         self.cli("reuse", "2", "1", "--by", "codex", "--note", "transfer")
         self.assertEqual(self.store.get(2)["links"], [1])
+
+    def test_cli_search_uses_semantic_normalized_index(self):
+        uid = self.new({"track": "research", "title": "Straße", "brief": "alpha\nbeta"})
+        for note in ("old-needle", "middle-needle", "recent-needle"):
+            self.engine.note(uid, "owner", note)
+        for query in ("old-needle", "STRASSE", "alpha\nbeta", "alpha beta"):
+            with self.subTest(query=query):
+                self.assertIn("Straße", self.cli("search", query))
+        self.assertIn("没有匹配的任务", self.cli("search", "问题"))
+
+    def test_search_handles_unicode_casefold_variants(self):
+        uid = self.new({"track": "research", "title": "ΟΣ ﬁ"})
+        for query in ("ΟΣ", "οσ", "ος", "ﬁ", "fi"):
+            with self.subTest(query=query):
+                self.assertIn("ΟΣ ﬁ", self.cli("search", query))
+        task = self.store.get(uid)
+        search = re.search(r'data-search="([^"]*)"', dashboard([task], self.policy, [])).group(1)
+        for variant in ("οσ", "ος", "ﬁ", "fi"):
+            self.assertIn(variant, search)
 
     def test_submit_and_verify_preserve_artifact_whitespace(self):
         self.cli("add", "research", "manual artifact")
@@ -182,18 +216,22 @@ class Integration(Case):
     def test_dashboard_search_index_and_accessibility(self):
         uid = self.checked()
         task = self.store.get(uid)
+        task["title"] = "Straße"
         task["data"]["metric"] = "raw-needle"
         task["result"]["body"] += "needle-at-tail"
         page = dashboard([task], self.policy, [])
         search = re.search(r'data-search="([^"]*)"', page).group(1)
         self.assertIn("needle-at-tail", search)
+        self.assertIn("strasse", search)
+        self.assertIn("straße", search)
         self.assertIn("raw-needle", search)
         self.assertIn("独立审查人", search)
         self.assertIn("验证通过", search)
         self.assertNotIn("下一步", search)
         self.assertNotIn("markdown", search.casefold())
-        self.assertIn("entry.dataset.search.toLowerCase()", page)
+        self.assertIn("fold(entry.dataset.search)", page)
         self.assertIn("replace(/\\s+/g, ' ')", page)
+        self.assertIn("function fold(value){ return value.toLowerCase(); }", page)
         self.assertIn("if (track && track !== item.dataset.track)", page)
         self.assertIn("link.hash === location.hash && /^#t[0-9]+$/", page)
         self.assertIn("event.preventDefault()", page)
@@ -219,6 +257,14 @@ class Integration(Case):
         self.assertIn("python idle.py demo --open", demo_page)
         self.assertNotIn("python idle.py run", demo_page)
         self.assertIn("&lt;script&gt;", detail("<script>", "value"))
+
+    def test_dashboard_escapes_bidi_controls_without_changing_markdown(self):
+        uid = self.new({"track": "research", "title": "safe\u202eRTL"})
+        task = self.store.get(uid)
+        page = dashboard([task], self.policy, [])
+        self.assertNotIn("\u202e", page)
+        self.assertIn("safe\\u202eRTL", page)
+        self.assertIn("\u202e", markdown(task, self.store.events(uid)))
 
     def test_git_snapshot_and_committed_tree_only(self):
         repo = self.base / "测试 repo"

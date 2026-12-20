@@ -1,5 +1,6 @@
 """Short, resumable, strictly serial batches with cooperative resource checks."""
 
+import errno
 import os
 import shutil
 import time
@@ -32,7 +33,9 @@ def exclusive(home, name="run"):
 
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            raise ValueError("已有批次在处理这个工作区，请稍后重试") from exc
+            if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise ValueError("已有批次在处理这个工作区，请稍后重试") from exc
+            raise
         try:
             yield
         finally:
@@ -80,7 +83,14 @@ def headroom(home, limits):
         return "磁盘余量不足，请腾出空间后继续"
     size = 0
     for root, folders, files in os.walk(home):
-        folders[:] = [x for x in folders if not linked(Path(root) / x)]
+        kept = []
+        for name in folders:
+            try:
+                if not linked(Path(root) / name):
+                    kept.append(name)
+            except FileNotFoundError:
+                pass
+        folders[:] = kept
         for name in files:
             try:
                 size += os.lstat(os.path.join(root, name)).st_size
@@ -117,7 +127,11 @@ def run(engine, limit=None, tokens=None, minutes=None):
         if time.monotonic() >= end:
             report["stop"] = "本轮时间已用完，下次 run 继续"
         else:
-            report["stop"] = headroom(store.home, limits) or ""
+            reason = headroom(store.home, limits)
+            if time.monotonic() >= end:
+                report["stop"] = "本轮时间已用完，下次 run 继续"
+            else:
+                report["stop"] = reason or ""
         return bool(report["stop"])
 
     with exclusive(store.home):
@@ -138,6 +152,9 @@ def run(engine, limit=None, tokens=None, minutes=None):
                         break
             except (ValueError, OSError) as exc:
                 report["errors"].append(f"{path.name} · {exc}")
+        if time.monotonic() >= end:
+            report["stop"] = "达到时间上限，下次 run 继续"
+            return report
         for task in ranked(store.tasks(), policy):
             if len(report["processed"]) >= cap:
                 break
@@ -164,4 +181,6 @@ def run(engine, limit=None, tokens=None, minutes=None):
                     engine.check(task)
             except (ValueError, OSError) as exc:
                 report["errors"].append(f"#{task['id']} · {exc}")
+    if time.monotonic() >= end and not report["stop"]:
+        report["stop"] = "本轮时间已用完，下次 run 继续"
     return report

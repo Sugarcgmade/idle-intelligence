@@ -4,12 +4,13 @@ import json
 import os
 import sqlite3
 import tempfile
+import unicodedata
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from tracks.fields import require
+from tracks.fields import require, string
 
 from .inputs import prepare_home
 from .policy import digest, encode
@@ -78,6 +79,12 @@ FOREIGN_KEYS = {
     "event": {("task", "task", "id", "NO ACTION", "NO ACTION", "NONE")},
     "receipt": {("task", "task", "id", "NO ACTION", "NO ACTION", "NONE")},
 }
+OUTCOME_KINDS = {
+    "accepted": "declined",
+    "declined": "accepted",
+    "replicated": "refuted",
+    "refuted": "replicated",
+}
 
 
 def normalized_sql(sql):
@@ -144,7 +151,10 @@ def validate_schema(db):
         require("withoutrowid" not in structure, "状态库结构不兼容，未修改原文件")
         require("deferrable" not in structure, "状态库结构不兼容，未修改原文件")
         if table == "receipt":
+            require(structure.count("check(") == 1, "状态库结构不兼容，未修改原文件")
             require("check(amount>=0)" in structure, "状态库结构不兼容，未修改原文件")
+        else:
+            require("check(" not in structure, "状态库结构不兼容，未修改原文件")
         columns = tuple(
             (row["name"], row["type"].upper(), row["notnull"], row["pk"])
             for row in db.execute(f"PRAGMA table_info({table})")
@@ -263,6 +273,8 @@ class Store:
         )
 
     def discover(self, spec, origin):
+        origin = string(origin, "来源", 2000)
+        require(all(unicodedata.category(c) != "Cc" for c in origin), "来源含控制字符")
         # Feed titles change. A stable external identifier still refers to one opportunity.
         if origin == "公开发现" and spec["source"]:
             fingerprint = digest([spec["track"], spec["source"].rstrip("/")])
@@ -314,6 +326,12 @@ class Store:
         with self.db:
             if receipt:
                 ref, kind, amount = receipt
+                if kind in OUTCOME_KINDS:
+                    conflict = self.db.execute(
+                        "SELECT 1 FROM receipt WHERE task=? AND kind=? LIMIT 1",
+                        (uid, OUTCOME_KINDS[kind]),
+                    ).fetchone()
+                    require(conflict is None, "该任务已有相反反馈，未覆盖")
                 try:
                     self.db.execute("INSERT INTO receipt VALUES (?,?,?,?,?)", (ref, uid, kind, amount, note))
                 except sqlite3.IntegrityError as exc:

@@ -97,6 +97,24 @@ def head_blob(history, name, head, max_bytes):
     return git(history, "show", f"{head}:{name}", optional=True, max_bytes=max_bytes).encode("utf-8")
 
 
+def committed_round(history, name, max_bytes):
+    head = git(history, "rev-parse", "--verify", "HEAD", optional=True).strip()
+    if not head:
+        return None
+    prefix = f"rounds/{name}/"
+    listing = git(history, "ls-tree", "-r", "-z", "--full-tree", head, "--", prefix)
+    data = {}
+    for item in listing.split("\x00"):
+        if not item:
+            continue
+        _, _, path = item.partition("\t")
+        if path.startswith(prefix):
+            data[path[len(prefix) :]] = git(
+                history, "show", f"{head}:{path}", max_bytes=max_bytes
+            ).encode("utf-8")
+    return data or None
+
+
 def allow_matching_recovery(history, documents, round_data, round_name, pending, max_bytes):
     cached = set(git(history, "diff", "--cached", "--name-only").splitlines())
     if cached:
@@ -298,7 +316,11 @@ def snapshot(store, documents, *, round_name=None, max_bytes=256 * 1024):
         )
         index_path = None
         try:
-            files = archive_round(history, store.home, round_name, max_bytes) if round_name is not None else {}
+            if round_name is not None:
+                prior = committed_round(history, round_name, max_bytes)
+                files = archive_round(history, store.home, round_name, max_bytes, prior=prior)
+            else:
+                files = {}
             for name, body in documents.items():
                 path = history / name
                 ensure_report_unchanged(history, name, body.encode("utf-8"), head, pending, max_bytes)

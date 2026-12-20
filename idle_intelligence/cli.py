@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import webbrowser
 from decimal import Decimal, InvalidOperation
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import URLError
 
@@ -21,7 +22,7 @@ from .gitops import history_log, scan, snapshot
 from .inputs import parse, read_text
 from .metrics import metrics
 from .policy import DEFAULT_HOME, Policy, encode
-from .reports import documents, export, headline, highlighted, markdown
+from .reports import documents, export, headline, highlighted, markdown, task_search
 from .scheduler import available_memory_mb, ranked, run
 from .store import Store
 from .worker import assist
@@ -182,12 +183,23 @@ def amount(kind, value):
     return int(value)
 
 
+def printable(value):
+    return "".join(c if c.isprintable() else " " for c in str(value))
+
+
+def terminal_text(value):
+    return "".join(c if c.isprintable() or c in "\t\n" else " " for c in str(value))
+
+
 def print_task(t):
-    print(f"#{t['id']:04}  {LABELS[t['track']]}  {status(t)}  {t['title']}\n       {next_action(t)}")
+    print(
+        f"#{t['id']:04}  {LABELS[t['track']]}  {status(t)}  {printable(t['title'])}\n"
+        f"       {printable(next_action(t))}"
+    )
 
 
 def panel(path, should_open):
-    print(f"看板  {path}")
+    print(f"看板  {printable(path)}")
     if should_open and not webbrowser.open(path.as_uri()):
         print("浏览器未启动，请打开上方文件。", file=sys.stderr)
         return 1
@@ -204,7 +216,7 @@ def batch(result):
     if result["stop"]:
         print(result["stop"], file=sys.stderr)
     for error in result["errors"]:
-        print(error, file=sys.stderr)
+        print(printable(error), file=sys.stderr)
     return int(bool(result["stop"] or result["errors"]))
 
 
@@ -219,13 +231,13 @@ def collect(args, policy, engine=None):
             if args.preview:
                 print(f"{LABELS[track]}  仅预览 {len(items)} 条")
                 for item in items:
-                    print(f"  {item['title']}\n  {item['source']}")
+                    print(f"  {printable(item['title'])}\n  {printable(item['source'])}")
                 continue
             require(engine is not None, "请打开工作区后重试")
             added = sum(engine.add(item, "公开发现")[1] for item in items)
             print(f"{LABELS[track]}  获取 {len(items)} 条，新增 {added} 项待筛选")
-        except (OSError, URLError, ValueError) as exc:
-            print(f"{LABELS[track]} 获取失败，保留原记录。{exc}", file=sys.stderr)
+        except (OSError, URLError, HTTPException, ValueError) as exc:
+            print(f"{LABELS[track]} 获取失败，保留原记录。{printable(exc)}", file=sys.stderr)
             failures += 1
     return int(failures > 0)
 
@@ -239,7 +251,8 @@ def dispatch(a, e):
         with store.read_snapshot():
             tasks = store.tasks()
             if cmd == "search":
-                tasks = [t for t in tasks if a.query.casefold() in markdown(t, store.events(t["id"])).casefold()]
+                query = " ".join(a.query.split()).casefold()
+                tasks = [t for t in tasks if query in task_search(t, store.events(t["id"]))]
         if cmd == "next":
             tasks = ranked(tasks, policy)[:5]
         if cmd == "list" and a.track:
@@ -249,7 +262,7 @@ def dispatch(a, e):
         for task in tasks:
             print_task(task)
             if cmd == "inbox":
-                print("      ", headline(task))
+                print("      ", printable(headline(task)))
         if not tasks:
             print(
                 "没有匹配的任务。"
@@ -266,7 +279,7 @@ def dispatch(a, e):
             "· Git",
             shutil.which("git") or "未安装",
         )
-        print("工作区", store.home)
+        print("工作区", printable(store.home))
         integrity = [row[0] for row in store.db.execute("PRAGMA quick_check")]
         foreign = store.db.execute("PRAGMA foreign_key_check").fetchall()
         print("完整性", "；".join(integrity))
@@ -276,14 +289,15 @@ def dispatch(a, e):
         print("公开检索", encode(policy.discovery))
         print("PI", *policy.leaders, "· 交接角色", *policy.workers)
         print("自动发送", "已配置开启（需自行确认零工具）" if policy.allow_send else "默认禁用")
-        print("dsh", shutil.which("dsh") or "未发现", "· agy", shutil.which("agy") or "未发现")
+        print("dsh", printable(shutil.which("dsh") or "未发现"), "· agy", printable(shutil.which("agy") or "未发现"))
         print("命令存在不代表已授权或有余额。默认不调用外部模型。")
         print("策略", encode(policy.limits))
         return int(integrity != ["ok"] or bool(foreign))
     elif cmd == "show":
         with store.read_snapshot():
             task, events = store.get(uid), store.events(uid)
-        print(encode({"task": task, "events": events}) if a.json else markdown(task, events))
+        content = encode({"task": task, "events": events}) if a.json else markdown(task, events)
+        print(terminal_text(content))
         return 0
     elif cmd == "stats":
         with store.read_snapshot():
@@ -292,7 +306,7 @@ def dispatch(a, e):
             print(f"{k}  {v}")
         return 0
     elif cmd == "history":
-        print(history_log(store))
+        print("\n".join(printable(line) for line in history_log(store).splitlines()))
         return 0
     elif cmd == "backup":
         print("备份已校验", store.backup())
@@ -357,7 +371,7 @@ def dispatch(a, e):
             return result
         for t in store.tasks():
             if highlighted(t, policy):
-                print(f"值得读 #{t['id']}  {headline(t)}")
+                print(f"值得读 #{t['id']}  {printable(headline(t))}")
     elif cmd != "board":
         raise ValueError("未知命令")
     if changed:
@@ -379,8 +393,8 @@ def main(argv=None):
             return panel(path, a.open) or code
         with Store(home) as store:
             return dispatch(a, Engine(store, policy))
-    except (ValueError, OSError, sqlite3.Error, InvalidOperation) as exc:
-        print(f"未完成 · {exc}", file=sys.stderr)
+    except (ValueError, OSError, sqlite3.Error, InvalidOperation, HTTPException) as exc:
+        print(f"未完成 · {printable(exc)}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print("已停止。已保存的阶段会保留，下一次 run 继续。", file=sys.stderr)

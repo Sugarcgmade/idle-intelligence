@@ -20,6 +20,7 @@ from .scheduler import exclusive
 
 HERE = Path(__file__).parent
 STEPS = ("new", "ready", "working", "checking", "review", "decision", "delivered")
+BIDI_CONTROLS = {0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)}
 
 
 def headline(task):
@@ -83,44 +84,62 @@ def documents(store, tasks=None):
         return {f"task-{t['id']:04}.md": markdown(t, store.events(t["id"])) for t in tasks}
 
 
+def display_text(value):
+    return "".join(f"\\u{ord(c):04x}" if ord(c) in BIDI_CONTROLS else c for c in str(value))
+
+
+def html_text(value):
+    return escape(display_text(value), quote=True)
+
+
 def detail(title, value):
-    return f"<h4>{escape(title)}</h4><p>{escape(value)}</p>"
+    return f"<h4>{html_text(title)}</h4><p>{html_text(value)}</p>"
 
 
-def row(t, notes=()):
+def task_search(task, events=(), notes=()):
+    uid = task["id"]
+    parts = [
+        f"{uid:04}",
+        str(uid),
+        LABELS[task["track"]],
+        task["track"],
+        status(task),
+        task["title"],
+        task["brief"],
+        task["source"],
+        next_action(task),
+    ]
+    if task["data"] is not None:
+        parts.append(encode(task["data"]))
+    if task["plan"]:
+        parts.extend([task["plan"]["why"], task["plan"]["criterion"]])
+        if task["rescues"]:
+            parts.append(task["plan"]["rescue"])
+    if task["result"]:
+        parts.extend([task["result"]["summary"], task["result"]["body"]])
+    if task["proof"]:
+        parts.extend([task["proof"]["evidence"], task["proof"]["by"], task["proof"]["digest"]])
+        parts.append("验证通过" if task["proof"]["passed"] else "验证未通过")
+    if task["review"]:
+        parts.extend([task["review"]["note"], task["review"]["by"]])
+    if task["decision"]:
+        parts.extend([task["decision"]["note"], task["decision"].get("headline", "")])
+    parts.extend(str(link) for link in task["links"])
+    parts.extend(notes or ())
+    for event in events:
+        parts.extend([event["at"], event["actor"], event["action"], event["note"], encode(event["detail"])])
+    normalized = " ".join(" ".join(parts).split())
+    return normalized.lower() + " " + normalized.casefold()
+
+
+def row(t, notes=(), search=None):
     uid, stage = t["id"], t["stage"]
     group = "paused" if t["paused"] else (stage if stage in TERMINAL else "active")
     step = 0 if stage == "closed" else STEPS.index(stage) + 1
     bars = "".join("<i></i>" if i < step else "<b></b>" for i in range(len(STEPS)))
     lead = headline(t) if t["result"] else next_action(t)
-    search_parts = [
-        f"{uid:04}",
-        str(uid),
-        LABELS[t["track"]],
-        t["track"],
-        status(t),
-        t["title"],
-        lead,
-        next_action(t),
-    ]
-    search_parts.extend([t["brief"], t["source"]])
-    if t["data"] is not None:
-        search_parts.append(encode(t["data"]))
-    if t["plan"]:
-        search_parts.extend([t["plan"]["why"], t["plan"]["criterion"]])
-        if t["rescues"]:
-            search_parts.append(t["plan"]["rescue"])
-    if t["result"]:
-        search_parts.extend([t["result"]["summary"], t["result"]["body"]])
-    if t["proof"]:
-        search_parts.extend([t["proof"]["evidence"], t["proof"]["by"], t["proof"]["digest"]])
-        search_parts.append("验证通过" if t["proof"]["passed"] else "验证未通过")
-    if t["review"]:
-        search_parts.extend([t["review"]["note"], t["review"]["by"]])
-    if t["decision"]:
-        search_parts.extend([t["decision"]["note"], t["decision"].get("headline", "")])
-    search_parts.extend(notes or ())
-    search = " ".join(" ".join(search_parts).split()).lower()
+    if search is None:
+        search = task_search(t, notes=notes)
     body = detail("下一步", next_action(t))
     if t["stage"] == "delivered":
         body += detail("交付摘要", headline(t))
@@ -142,21 +161,21 @@ def row(t, notes=()):
         body += detail("终审依据", t["decision"]["note"])
     if notes:
         body += detail("最近补充", "\n\n".join(notes[-2:])[:1600])
-    return f"""<details class="entry" id="t{uid}" data-track="{t["track"]}" data-state="{group}" data-search="{escape(search, quote=True)}">
+    return f"""<details class="entry" id="t{uid}" data-track="{t["track"]}" data-state="{group}" data-search="{escape(display_text(search), quote=True)}">
     <summary><span class="num">{uid:04}</span><span class="kind">{LABELS[t["track"]]}</span>
-    <span class="topic"><strong>{escape(t["title"])}</strong><small>{escape(lead)}</small></span>
+    <span class="topic"><strong>{html_text(t["title"])}</strong><small>{html_text(lead)}</small></span>
     <span class="phase">{status(t)}<span class="steps" aria-hidden="true">{bars}</span></span>
     <span class="toggle" aria-hidden="true">＋</span></summary>
     <div class="body">{body}<a href="task-{uid:04}.md">完整交接单（Markdown）</a></div></details>"""
 
 
-def dashboard(tasks, policy, receipts, demo=False, round_name=None, notes=None):
+def dashboard(tasks, policy, receipts, demo=False, round_name=None, notes=None, searches=None):
     m = metrics(tasks, receipts)
     news = [t for t in tasks if highlighted(t, policy)]
     news.sort(key=lambda t: t["updated"], reverse=True)
     focus = "".join(
-        f"""<a class="pick" href="#t{t["id"]}"><b>{escape(t["title"])}</b>
-                        <span>{escape(headline(t))}</span></a>"""
+        f"""<a class="pick" href="#t{t["id"]}"><b>{html_text(t["title"])}</b>
+                        <span>{html_text(headline(t))}</span></a>"""
         for t in news[:5]
     )
     if len(news) > 5:
@@ -170,7 +189,9 @@ def dashboard(tasks, policy, receipts, demo=False, round_name=None, notes=None):
     )
     summary = "".join(f"<dt>{key}</dt><dd>{value}</dd>" for key, value in m.items())
     ordered = sorted(tasks, key=lambda t: (t["stage"] in TERMINAL, t["paused"], -t["id"]))
-    entries = "".join(row(t, (notes or {}).get(t["id"])) for t in ordered)
+    entries = "".join(
+        row(t, (notes or {}).get(t["id"]), (searches or {}).get(t["id"])) for t in ordered
+    )
     empty = (
         (
             '<div class="empty"><h3>先收下一条想法</h3><p>把 Markdown 或 JSON 放进 '
@@ -232,15 +253,17 @@ def export(store, policy, demo=False):
             tasks = store.tasks()
             rendered = []
             notes = {}
+            searches = {}
             for task in tasks:
                 uid = task["id"]
                 events = store.events(uid)
                 rendered.append((f"task-{uid:04}.md", markdown(task, events)))
                 notes[uid] = [event["note"] for event in events if event["action"] == "note"]
+                searches[uid] = task_search(task, events)
             receipts = store.receipts()
         for name, content in rendered:
             atomic_write(folder / name, content)
         target = folder / "index.html"
         recent = None if demo else latest_round(store.home)
-        atomic_write(target, dashboard(tasks, policy, receipts, demo, recent, notes))
+        atomic_write(target, dashboard(tasks, policy, receipts, demo, recent, notes, searches))
         return target

@@ -66,6 +66,7 @@ class RealRound(Case):
         for text in ("outdated-note", "second-note", "<p>new-note</p>"):
             self.engine.note(uid, "codex", text)
         page = export(self.store, self.policy).read_text(encoding="utf-8")
+        self.assertIn("outdated-note", page)
         visible = re.sub(r' data-search="[^"]*"', "", page)
         self.assertNotIn("outdated-note", visible)
         self.assertIn("second-note", visible)
@@ -187,6 +188,25 @@ class RealRound(Case):
             snapshot(self.store, docs, round_name=name)
         self.assertEqual(git(history, "status", "--porcelain"), "")
         self.assertEqual((history / path).read_bytes(), "本地材料\r\n".encode())
+
+    def test_round_snapshot_rejects_synchronized_source_and_history_edits(self):
+        name = "2026-02-01"
+        folder = self.round_dir(name)
+        self.new()
+        docs = documents(self.store, self.store.tasks())
+        snapshot(self.store, docs, round_name=name)
+        history = self.home / "history"
+        head = git(history, "rev-parse", "HEAD").strip()
+        source = folder / "research-input.json"
+        copied = history / "rounds" / name / "research-input.json"
+        source.write_text("v2", encoding="utf-8")
+        copied.write_text("v2", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "已归档"):
+            snapshot(self.store, docs, round_name=name)
+        self.assertEqual(git(history, "rev-parse", "HEAD").strip(), head)
+        self.assertEqual(
+            git(history, "show", f"HEAD:rounds/{name}/research-input.json"), "本地材料\r\n"
+        )
 
     def test_interrupted_round_archive_leaves_no_partial_history(self):
         name = "2026-02-01"

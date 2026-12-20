@@ -4,6 +4,7 @@ import json
 import re
 import unicodedata
 from datetime import UTC, datetime, timedelta
+from http.client import HTTPException
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -62,8 +63,11 @@ def endpoint(track, count, research_topic="infrared small target detection", ope
 
 def fetch(url):
     request = Request(url, headers={"User-Agent": "Idle-Intelligence/0.1", "Accept": "application/json"})
-    with build_opener(NoRedirect()).open(request, timeout=12) as response:
-        data = response.read(MAX_BYTES + 1)
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=12) as response:
+            data = response.read(MAX_BYTES + 1)
+    except HTTPException as exc:
+        raise ValueError("公开源读取不完整，本轮跳过") from exc
     require(len(data) <= MAX_BYTES, "源返回过大，请稍后重试")
     try:
         return json.loads(data.decode("utf-8"))

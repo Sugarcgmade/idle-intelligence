@@ -1,6 +1,7 @@
 import itertools
 import json
 import math
+from http.client import BadStatusLine, IncompleteRead
 from unittest.mock import patch
 
 from idle_intelligence.discovery import candidates, endpoint, fetch
@@ -288,6 +289,26 @@ class Tracks(Case):
         ]
         result = candidates("opensource", 5, lambda _: {"items": records})
         self.assertEqual([item["title"] for item in result], ["Improve memory now"])
+
+    def test_public_source_converts_http_protocol_failures(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read(self, _):
+                raise IncompleteRead(b"partial", 10)
+
+        with patch("idle_intelligence.discovery.build_opener") as opener:
+            opener.return_value.open.return_value = Response()
+            with self.assertRaisesRegex(ValueError, "读取不完整"):
+                fetch("https://example.test")
+        with patch("idle_intelligence.discovery.build_opener") as opener:
+            opener.return_value.open.side_effect = BadStatusLine("bad status")
+            with self.assertRaisesRegex(ValueError, "读取不完整"):
+                fetch("https://example.test")
 
     def test_feed_settings_and_title_change(self):
         self.assertIn("robotics", endpoint("research", 1, research_topic="robotics"))

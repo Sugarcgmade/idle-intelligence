@@ -1,4 +1,6 @@
+import os
 import sqlite3
+import unittest
 from dataclasses import replace
 from datetime import UTC, datetime
 from unittest.mock import patch
@@ -6,7 +8,7 @@ from unittest.mock import patch
 from idle_intelligence.engine import Engine
 from idle_intelligence.metrics import metrics
 from idle_intelligence.reports import highlighted
-from idle_intelligence.scheduler import exclusive, ranked, run
+from idle_intelligence.scheduler import exclusive, headroom, ranked, run
 from idle_intelligence.store import Store
 from tests.support import Case
 
@@ -19,6 +21,13 @@ class Workflow(Case):
                 self.engine.plan(uid, key, "why", "criterion")
         self.assertEqual(self.store.get(uid)["stage"], "new")
         self.assertEqual(run(self.engine)["processed"], [])
+
+    def test_origin_metadata_rejects_control_characters(self):
+        for origin in ("bad\x1bname", "bad\nname", "bad\tname"):
+            with self.subTest(origin=origin):
+                with self.assertRaisesRegex(ValueError, "控制字符"):
+                    self.engine.add(self.sample(), origin)
+        self.assertEqual(len(self.store.tasks()), 0)
 
     def test_independent_then_pi(self):
         uid = self.checked()
@@ -166,8 +175,12 @@ class Workflow(Case):
         a = self.delivered(self.sample("opensource"))
         b = self.delivered()
         c = self.new(self.sample("insight"))
-        for uid, kind in [(a, "accepted"), (b, "replicated"), (b, "refuted"), (a, "overrated")]:
+        for uid, kind in [(a, "accepted"), (b, "replicated"), (a, "overrated")]:
             self.engine.feedback(uid, kind, kind, 0, "new evidence")
+        with self.assertRaisesRegex(ValueError, "相反反馈"):
+            self.engine.feedback(a, "declined", "declined", 0, "conflict")
+        with self.assertRaisesRegex(ValueError, "相反反馈"):
+            self.engine.feedback(b, "refuted", "refuted", 0, "conflict")
         self.engine.reuse(c, b, "codex", "reused")
         with self.assertRaises(ValueError):
             self.engine.reuse(c, b, "codex", "duplicate")
@@ -175,8 +188,21 @@ class Workflow(Case):
             self.engine.feedback(b, "different", "accepted", 0, "wrong track")
         m = metrics(self.store.tasks(), self.store.receipts())
         self.assertEqual(m["开源采纳 / 已反馈"], "1/1")
-        self.assertEqual(m["研究复核成功 / 已反馈"], "0/1")
+        self.assertEqual(m["研究复核成功 / 已反馈"], "1/1")
         self.assertEqual((m["高估案例"], m["知识复用"]), (1, 1))
+
+    def test_metrics_reports_legacy_conflicting_outcomes(self):
+        uid = self.delivered(self.sample("opensource"))
+        self.store.db.execute(
+            "INSERT INTO receipt VALUES (?,?,?,?,?)", ("accepted-old", uid, "accepted", 0, "old")
+        )
+        self.store.db.execute(
+            "INSERT INTO receipt VALUES (?,?,?,?,?)", ("declined-old", uid, "declined", 0, "old")
+        )
+        self.store.db.commit()
+        self.assertEqual(
+            metrics(self.store.tasks(), self.store.receipts())["开源采纳 / 已反馈"], "反馈冲突"
+        )
 
     def test_efficiency_excludes_effort_from_non_delivered_tasks(self):
         delivered = self.delivered()
@@ -308,6 +334,60 @@ class Workflow(Case):
         with patch("idle_intelligence.scheduler.time.monotonic", side_effect=[0, 1900]):
             self.assertIn("时间", run(self.engine)["stop"])
         self.assertEqual(self.store.tasks()[0]["stage"], "ready")
+
+    def test_timeout_is_detected_after_slow_headroom(self):
+        self.ready()
+        self.engine.policy = replace(self.policy, limits=dict(self.policy.limits, seconds=1))
+        clock = [0.0]
+
+        def slow_headroom(*_):
+            clock[0] = 2.0
+            return None
+
+        with (
+            patch("idle_intelligence.scheduler.headroom", side_effect=slow_headroom),
+            patch("idle_intelligence.scheduler.time.monotonic", side_effect=lambda: clock[0]),
+        ):
+            report = run(self.engine)
+        self.assertIn("时间", report["stop"])
+
+    def test_timeout_is_detected_after_last_inbox_file(self):
+        self.engine.policy = replace(self.policy, limits=dict(self.policy.limits, seconds=1))
+        (self.home / "inbox" / "research-note.md").write_text("# note\n", encoding="utf-8")
+        clock = [0.0]
+        from idle_intelligence.scheduler import parse
+
+        real_parse = parse
+
+        def slow_parse(*args, **kwargs):
+            result = real_parse(*args, **kwargs)
+            clock[0] = 2.0
+            return result
+
+        with (
+            patch("idle_intelligence.scheduler.parse", side_effect=slow_parse),
+            patch("idle_intelligence.scheduler.time.monotonic", side_effect=lambda: clock[0]),
+        ):
+            report = run(self.engine)
+        self.assertIn("时间", report["stop"])
+        self.assertEqual(report["processed"], [])
+
+    def test_headroom_tolerates_directories_disappearing_during_scan(self):
+        def walk(_):
+            yield str(self.home), ["gone"], []
+
+        with (
+            patch("idle_intelligence.scheduler.os.walk", side_effect=walk),
+            patch("idle_intelligence.scheduler.linked", side_effect=FileNotFoundError),
+        ):
+            self.assertIsNone(headroom(self.home, self.policy.limits))
+
+    @unittest.skipUnless(os.name == "nt", "Windows 锁错误测试")
+    def test_lock_io_error_is_not_reported_as_concurrency(self):
+        with patch("msvcrt.locking", side_effect=OSError("lock I/O failure")):
+            with self.assertRaisesRegex(OSError, "lock I/O failure"):
+                with exclusive(self.home):
+                    self.fail("锁 I/O 故障不应进入临界区")
 
     def test_empty_batch_checks_resources_once_regardless_of_backlog(self):
         for i in range(25):

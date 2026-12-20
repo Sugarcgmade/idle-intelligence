@@ -128,6 +128,15 @@ class StoreSafety(Case):
         with self.assertRaisesRegex(ValueError, "结构不兼容"):
             Store(target)
 
+    def test_schema_validation_rejects_extra_check_constraints(self):
+        target = self.base / "target"
+        target.mkdir()
+        db = sqlite3.connect(target / "state.sqlite3")
+        db.executescript(SCHEMA.replace("body TEXT NOT NULL", "body TEXT NOT NULL CHECK(length(body)>1000)"))
+        db.close()
+        with self.assertRaisesRegex(ValueError, "结构不兼容"):
+            Store(target)
+
     def test_schema_validation_requires_foreign_key_actions(self):
         target = self.base / "target"
         target.mkdir()

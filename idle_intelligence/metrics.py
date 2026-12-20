@@ -11,9 +11,15 @@ def metrics(tasks, receipts):
     def ratio(track, yes, no):
         relevant = {t["id"] for t in tasks if t["track"] == track and t["id"] in done}
         outcomes = {}
+        conflicts = set()
         for r in receipts:
             if r["kind"] in (yes, no) and r["task"] in relevant:
+                previous = outcomes.get(r["task"])
+                if previous is not None and previous != r["kind"]:
+                    conflicts.add(r["task"])
                 outcomes[r["task"]] = r["kind"]
+        if conflicts:
+            return "反馈冲突"
         positive = sum(k == yes for k in outcomes.values())
         return f"{positive}/{len(outcomes)}" if outcomes else "待反馈"
 

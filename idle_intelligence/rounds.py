@@ -71,14 +71,15 @@ def read_round(root, name, max_bytes):
     return data
 
 
-def archive_round(history, home, name, max_bytes):
+def archive_round(history, home, name, max_bytes, prior=None):
     data = read_round(home, name, max_bytes)
     parent = history / "rounds"
     folder = parent / name
     if os.path.lexists(parent):
         require(plain(parent, directory=True), "轮次历史路径异常")
     if os.path.lexists(folder):
-        prior = read_round(history, name, max_bytes)
+        if prior is None:
+            prior = read_round(history, name, max_bytes)
         changes = sorted(f for f in data.keys() | prior.keys() if data.get(f) != prior.get(f))
         require(not changes, f"该轮次已归档，以下材料有变化，请另建轮次 {'、'.join(changes)}")
     else:

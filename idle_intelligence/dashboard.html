@@ -111,14 +111,15 @@ $empty$entries<p id="nothing" hidden>没有匹配的任务。</p>
 <script>
 const entries = [...document.querySelectorAll('.entry')].map(entry => ({
   entry,
-  search: entry.dataset.search.toLowerCase()
+  search: fold(entry.dataset.search)
 }));
 const filters = [...document.querySelectorAll('nav button')];
 const input = document.querySelector('input'), select = document.querySelector('select');
 const reset = document.getElementById('reset'), status = document.getElementById('results-status');
 let track = '';
 let navigating = false;
-function queryValue(){ return input.value.trim().replace(/\s+/g, ' ').toLowerCase(); }
+function fold(value){ return value.toLowerCase(); }
+function queryValue(){ return fold(input.value.trim().replace(/\s+/g, ' ')); }
 function update(){
   let n = 0;
   const query = queryValue();
@@ -161,7 +162,7 @@ function openTask(hash) {
   if (track && track !== item.dataset.track) track = '';
   if (select.value && select.value !== item.dataset.state) select.value = '';
   const query = queryValue();
-  if (query && !item.dataset.search.toLowerCase().includes(query)) input.value = '';
+  if (query && !fold(item.dataset.search).includes(query)) input.value = '';
   update();
   item.open = true;
   item.querySelector('summary').focus({preventScroll:true});
