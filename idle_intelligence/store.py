@@ -1,5 +1,6 @@
 """SQLite event log with version-checked writes and replay-safe feedback."""
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -12,7 +13,7 @@ from uuid import uuid4
 
 from tracks.fields import integer, require, string
 
-from .inputs import prepare_home
+from .inputs import plain_file, prepare_home
 from .policy import digest, encode
 
 SCHEMA = """
@@ -191,6 +192,39 @@ def validate_schema(db):
             )
 
 
+def inspect_backup(path):
+    path = Path(path)
+    require(plain_file(path), "备份需为无链接的普通文件")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        header = stream.read(100)
+        require(len(header) < 20 or 2 not in header[18:20], "备份处于 WAL 模式，请先 checkpoint 或使用独立单文件备份")
+        stream.seek(0)
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    try:
+        db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+    except sqlite3.Error as exc:
+        raise ValueError(f"备份无法作为 SQLite 数据库读取：{exc}") from exc
+    db.row_factory = sqlite3.Row
+    try:
+        db.execute("PRAGMA query_only=ON")
+        integrity = [row[0] for row in db.execute("PRAGMA integrity_check")]
+        require(integrity == ["ok"], "备份完整性检查失败")
+        require(not db.execute("PRAGMA foreign_key_check").fetchall(), "备份外键检查失败")
+        require(db.execute("PRAGMA user_version").fetchone()[0] == 1, "备份版本不兼容")
+        validate_schema(db)
+        counts = {
+            name: db.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
+            for name in ("task", "event", "receipt")
+        }
+    except sqlite3.Error as exc:
+        raise ValueError(f"备份无法作为 SQLite 数据库读取：{exc}") from exc
+    finally:
+        db.close()
+    return {"sha256": digest.hexdigest(), "counts": counts}
+
+
 def now():
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -355,6 +389,10 @@ class Store:
             target = sqlite3.connect(temporary)
             try:
                 self.db.backup(target)
+                require(
+                    target.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() == "delete",
+                    "备份未转换为独立单文件模式",
+                )
                 require(target.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "备份完整性检查失败")
                 require(not target.execute("PRAGMA foreign_key_check").fetchall(), "备份关联检查失败")
             finally:

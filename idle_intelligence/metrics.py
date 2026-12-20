@@ -1,5 +1,7 @@
 """Outcomes, explicit denominators, and actual costs only."""
 
+from .engine import STAGES
+
 
 def metrics(tasks, receipts):
     done = {t["id"] for t in tasks if t["stage"] == "delivered"}
@@ -53,3 +55,43 @@ def metrics(tasks, receipts):
         "漏判案例": sum(k == "missed" for _, k in records),
         "知识复用": sum(len(t["links"]) for t in tasks),
     }
+
+
+def coverage(tasks, receipts):
+    delivered = {t["id"] for t in tasks if t["stage"] == "delivered"}
+    result = {}
+    for track, yes, no in (
+        ("opensource", "accepted", "declined"),
+        ("research", "replicated", "refuted"),
+    ):
+        relevant = {t["id"] for t in tasks if t["track"] == track and t["id"] in delivered}
+        outcomes = {}
+        conflicts = set()
+        for receipt in receipts:
+            uid = receipt["task"]
+            if uid not in relevant or receipt["kind"] not in (yes, no):
+                continue
+            previous = outcomes.get(uid)
+            if previous is not None and previous != receipt["kind"]:
+                conflicts.add(uid)
+            outcomes[uid] = receipt["kind"]
+        total = len(relevant)
+        if not total:
+            value = "暂无交付"
+        else:
+            rate = len(outcomes) / total
+            value = f"{len(outcomes)}/{total}（{rate:.0%}）"
+            if conflicts:
+                value += f" · 冲突 {len(conflicts)}"
+        result["开源结果反馈登记" if track == "opensource" else "研究结果反馈登记"] = value
+    for kind, label in (("minutes", "交付分钟登记覆盖"), ("tokens", "交付 Token 登记覆盖")):
+        observed = {r["task"] for r in receipts if r["kind"] == kind and r["task"] in delivered}
+        total = len(delivered)
+        result[label] = (
+            f"{len(observed)}/{total}（{len(observed) / total:.0%}）" if total else "暂无交付"
+        )
+    stages = ("new", "ready", "working", "checking", "review", "decision", "delivered", "closed")
+    result["阶段分布"] = " · ".join(
+        f"{STAGES[stage]} {sum(t['stage'] == stage for t in tasks)}" for stage in stages
+    )
+    return result

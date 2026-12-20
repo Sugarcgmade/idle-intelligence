@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from idle_intelligence.engine import Engine
-from idle_intelligence.metrics import metrics
+from idle_intelligence.metrics import coverage, metrics
 from idle_intelligence.reports import highlighted
 from idle_intelligence.scheduler import exclusive, headroom, ranked, run
 from idle_intelligence.store import Store
@@ -205,6 +205,20 @@ class Workflow(Case):
             metrics(self.store.tasks(), self.store.receipts())["开源采纳 / 已反馈"], "反馈冲突"
         )
 
+    def test_coverage_shows_feedback_and_usage_denominators(self):
+        delivered = []
+        for index in range(5):
+            raw = self.sample("opensource")
+            raw["title"] = f"OpenSource {index}"
+            delivered.append(self.delivered(raw))
+        self.engine.feedback(delivered[0], "accepted", "accepted", 0, "accepted")
+        self.engine.feedback(delivered[0], "minutes", "minutes", 30, "observed")
+        report = coverage(self.store.tasks(), self.store.receipts())
+        self.assertEqual(report["开源结果反馈登记"], "1/5（20%）")
+        self.assertEqual(report["交付分钟登记覆盖"], "1/5（20%）")
+        self.assertEqual(report["交付 Token 登记覆盖"], "0/5（0%）")
+        self.assertIn("已交付 5", report["阶段分布"])
+
     def test_efficiency_excludes_effort_from_non_delivered_tasks(self):
         delivered = self.delivered()
         closed = self.new(self.sample("insight"))
@@ -243,6 +257,17 @@ class Workflow(Case):
             self.store.update(stale, "owner", "feedback", "test", receipt=("r1", "income", 300))
         self.assertEqual(self.store.receipts(), [])
         self.assertEqual(self.store.events(uid)[-1]["note"], "concurrent")
+
+    def test_event_failure_rolls_back_receipt_and_task_update(self):
+        uid = self.delivered()
+        before = self.store.get(uid)
+        events = self.store.events(uid)
+        with patch.object(self.store, "_record", side_effect=OSError("event failed")):
+            with self.assertRaisesRegex(OSError, "event failed"):
+                self.engine.feedback(uid, "sale", "income", 100, "receipt")
+        self.assertEqual(self.store.receipts(), [])
+        self.assertEqual(self.store.get(uid), before)
+        self.assertEqual(self.store.events(uid), events)
 
     def test_backup_matches_committed_state(self):
         uid = self.delivered()
@@ -327,6 +352,13 @@ class Workflow(Case):
         report = run(Engine(self.store, policy))
         self.assertEqual(report["processed"], [low])
         self.assertEqual(report["deferred"], [custom])
+
+    def test_batch_budget_is_cumulative_across_tasks(self):
+        first = self.ready(dict(self.sample(), title="first", tokens=5000, attention=5))
+        second = self.ready(dict(self.sample(), title="second", tokens=8000, attention=10))
+        report = run(self.engine, tokens=6000, minutes=6)
+        self.assertEqual(report["processed"], [first])
+        self.assertEqual(report["deferred"], [second])
 
     def test_no_work_on_low_disk_or_timeout(self):
         self.ready()
@@ -423,6 +455,10 @@ class Workflow(Case):
         probe.assert_called_once()
 
     def test_low_memory_preserves_checkpoint(self):
+        self.engine.policy = replace(
+            self.policy,
+            limits=dict(self.policy.limits, min_available_memory_mb=1024),
+        )
         uid = self.ready()
         with patch("idle_intelligence.scheduler.available_memory_mb", return_value=32):
             self.assertIn("可用内存", run(self.engine)["stop"])

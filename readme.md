@@ -44,7 +44,9 @@ python idle.py next
 | 看高价值交付、标为已读 | `python idle.py inbox` / `python idle.py read 1` |
 | 查以前的失败或观察 | `python idle.py search "基线"` |
 | 看投入、收益与判断偏差 | `python idle.py stats` |
+| 看反馈、用量登记和阶段分布覆盖率 | `python idle.py stats --coverage` |
 | 查看全部命令和参数 | `python idle.py --help` / `python idle.py plan --help` |
+| 解释任务排序、预算和停滞原因 | `python idle.py next --explain` |
 
 退出码：`0` 表示成功，`1` 表示业务、配置、I/O 或数据库错误，`2` 表示命令行参数语法错误，`130` 表示中断。全局参数 `--home` 必须放在子命令之前，例如 `python idle.py --home 路径 board`。
 
@@ -71,6 +73,7 @@ python idle.py next
 - `python idle.py snapshot` 把交接单写入独立的本地 Git 历史，重复保存不制造空提交。用 `python idle.py history` 查看，或用 `git -C workspace/history show HEAD:task-0001.md` 阅读旧版。快照含私人内容，不要添加远端。
 - 有真实轮次时，个人看板顶部可打开最新的本轮报告。运行 `python idle.py snapshot --round 2026-12-19` 可把该日期的脚本、补丁、数据表和报告一起保存在 `workspace/history/rounds/` 下。重复运行会核对副本。若原件有变化，会指出差异文件并保留历史。更正材料时另用日期后缀如 `-02`。详见 [工作区](workspace/readme.md)。
 - `python idle.py backup` 生成经完整性校验的 SQLite 副本。换机时把副本复制为**新空工作区**的 state.sqlite3，再用 `python idle.py --home 路径 board` 重建报告。原始 inbox 文件单独保管。
+- `python idle.py backup --check 备份文件` 可只读预检任意备份的 SHA-256、SQLite 完整性、外键、版本、结构和记录数量，不会修改备份或目标工作区。本程序生成的备份会转换为独立单文件；外部 WAL 模式文件需先 checkpoint 再预检。inbox 与 rounds 不在数据库备份内。
 - 关机或中断后再次运行 `run`，从最近保存的阶段继续。单步尚未完成时会重新计算该步。
 
 ## 边界与维护

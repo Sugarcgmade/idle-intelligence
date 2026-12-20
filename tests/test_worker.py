@@ -254,3 +254,53 @@ class Worker(Case):
         self.assertIn("default route unavailable", message)
         self.assertNotIn("x" * 251, message)
         self.assertLess(len(message), 350)
+
+    def acp_frames(self, chunks=(), stop_reason="end_turn"):
+        frames = [
+            {"id": 1, "result": {}},
+            {"id": 2, "result": {"sessionId": "s", "models": {"availableModels": [{"modelId": STEP5}]}}},
+            {"id": 3, "result": {}},
+        ]
+        frames.extend(
+            {
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": chunk},
+                    }
+                },
+            }
+            for chunk in chunks
+        )
+        frames.append({"id": 4, "result": {"stopReason": stop_reason}})
+        return frames
+
+    def fake_process(self, frames):
+        return SimpleNamespace(
+            stdin=SimpleNamespace(write=Mock(), drain=AsyncMock()),
+            stdout=SimpleNamespace(
+                readline=AsyncMock(side_effect=[json.dumps(frame).encode() for frame in frames])
+            ),
+        )
+
+    def test_acp_rejects_tool_calls_and_unknown_requests(self):
+        frames = self.acp_frames()
+        frames.insert(3, {"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call"}}})
+        with self.assertRaisesRegex(ValueError, "工具调用"):
+            asyncio.run(exchange(self.fake_process(frames), ".", "test"))
+
+        request = {"method": "unknown/request", "id": 99}
+        with self.assertRaisesRegex(ValueError, "模型请求了工具或权限"):
+            asyncio.run(exchange(self.fake_process([request]), ".", "test"))
+
+    def test_acp_rejects_oversized_response_and_bad_stop_reason(self):
+        with self.assertRaisesRegex(ValueError, "超出上限"):
+            asyncio.run(exchange(self.fake_process(self.acp_frames(["x" * 16001])), ".", "test"))
+        with self.assertRaisesRegex(ValueError, "未正常完成"):
+            asyncio.run(exchange(self.fake_process(self.acp_frames(stop_reason="cancelled")), ".", "test"))
+
+    def test_call_step5_requires_dsh(self):
+        with patch("idle_intelligence.worker.shutil.which", return_value=None):
+            with self.assertRaisesRegex(ValueError, "未找到 dsh"):
+                asyncio.run(call_step5("test", 1))

@@ -11,7 +11,7 @@ from pathlib import Path
 from tracks.fields import require
 
 from .inputs import linked
-from .rounds import archive_round, read_round
+from .rounds import archive_round, plain, read_round
 from .scheduler import exclusive
 
 
@@ -264,6 +264,7 @@ def scan(path, policy):
 def snapshot(store, documents, *, round_name=None, max_bytes=256 * 1024):
     history = store.home / "history"
     with exclusive(store.home, "snapshot"):
+        require(plain(history, directory=True), "历史目录路径异常，未执行归档")
         if not (history / ".git").exists():
             require(not any(history.iterdir()), "history 内已有其他文件，未覆盖")
             git(history, "init", "-q", "-b", "main")

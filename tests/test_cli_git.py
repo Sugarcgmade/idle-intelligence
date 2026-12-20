@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 from contextlib import redirect_stderr, redirect_stdout
@@ -75,10 +76,32 @@ class Integration(Case):
         self.assertIn("备份已校验", self.cli("backup"))
         self.assertIn("本地报告版本", self.cli("snapshot"))
         self.assertIn("Save local task reports", self.cli("history"))
+        self.assertIn("开源结果反馈登记", self.cli("stats", "--coverage"))
         self.assertIn("未找到任务", self.cli("show", "999", expected=1))
         invalid = self.base / "invalid.json"
         invalid.write_bytes(b"\xff")
         self.assertIn("未完成", self.cli("import", str(invalid), expected=1))
+
+    def test_cli_wires_note_prepare_assist_and_scan(self):
+        self.cli("add", "research", "manual")
+        self.cli("note", "1", "progress", "--by", "owner")
+        self.cli("plan", "1", "--by", "codex", "--why", "test", "--criterion", "measurement")
+        data = self.base / "data.json"
+        data.write_text(json.dumps(self.sample()["data"]), encoding="utf-8")
+        self.cli("prepare", "1", str(data), "--by", "codex")
+        self.assertIn("不能覆盖", self.cli("prepare", "1", str(data), "--by", "codex", expected=1))
+        self.cli("run")
+        self.assertIn("仅预览", self.cli("assist", "1"))
+        self.assertIn("默认禁用", self.cli("assist", "1", "--send", expected=1))
+
+        repo = self.base / "scan-repo"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "README.md").write_text("[guide](guide.md)\n", encoding="utf-8")
+        git(repo, "add", "--", "README.md")
+        git(repo, "commit", "-qm", "Add example")
+        self.cli("scan", str(repo))
+        self.assertEqual(self.store.get(2)["track"], "opensource")
 
     def test_doctor_reports_foreign_key_violations(self):
         self.store.db.execute("PRAGMA foreign_keys=OFF")
@@ -110,6 +133,49 @@ class Integration(Case):
             self.assertEqual(task["stage"], "delivered")
             self.assertEqual(store.receipts()[0]["amount"], 1234)
             self.assertTrue(any(event["action"] == "read" for event in store.events(uid)))
+
+    def test_backup_check_is_read_only_and_reports_details(self):
+        self.delivered()
+        backup = self.store.backup()
+        absent = self.base / "absent"
+        output = self.cli("backup", "--check", str(backup), home=absent)
+        self.assertIn("备份可恢复", output)
+        self.assertIn("SHA-256", output)
+        self.assertIn("任务 1 · 事件", output)
+        self.assertIn("inbox 和 rounds", output)
+        self.assertFalse(absent.exists())
+
+    def test_backup_check_rejects_wal_without_creating_sidecars(self):
+        wal = self.base / "wal.sqlite3"
+        db = sqlite3.connect(wal)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE sample(value TEXT)")
+        db.commit()
+        db.close()
+        before = set(self.base.iterdir())
+        self.assertIn("WAL", self.cli("backup", "--check", str(wal), expected=1))
+        self.assertEqual(set(self.base.iterdir()), before)
+
+    def test_backup_from_wal_source_is_converted_to_standalone_file(self):
+        self.store.db.execute("PRAGMA journal_mode=WAL")
+        self.delivered()
+        backup = self.store.backup()
+        self.assertNotIn(2, backup.read_bytes()[18:20])
+        before = set((self.home / "backups").iterdir())
+        self.assertIn("备份可恢复", self.cli("backup", "--check", str(backup)))
+        self.assertEqual(set((self.home / "backups").iterdir()), before)
+
+    def test_backup_check_rejects_truncated_and_wrong_version_files(self):
+        backup = self.store.backup()
+        truncated = self.base / "truncated.sqlite3"
+        truncated.write_bytes(backup.read_bytes()[:128])
+        self.assertIn("未完成", self.cli("backup", "--check", str(truncated), expected=1))
+        wrong = self.base / "wrong.sqlite3"
+        db = sqlite3.connect(wrong)
+        db.execute("PRAGMA user_version=2")
+        db.commit()
+        db.close()
+        self.assertIn("版本不兼容", self.cli("backup", "--check", str(wrong), expected=1))
 
     def test_amounts_are_exact(self):
         for value in ("-1", "1.234", "1e2", "NaN", "inf", "", None):
@@ -163,6 +229,51 @@ class Integration(Case):
             with self.subTest(query=query):
                 self.assertIn("Straße", self.cli("search", query))
         self.assertIn("没有匹配的任务", self.cli("search", "问题"))
+
+    def test_next_explain_shows_budget_and_stage_reasons(self):
+        self.ready({"track": "research", "title": "affordable", "tokens": 10, "attention": 1})
+        self.ready({"track": "research", "title": "expensive", "tokens": 12001, "attention": 1})
+        paused = self.ready({"track": "research", "title": "paused"})
+        self.engine.pause(paused, True, "wait")
+        manual = self.ready({"track": "research", "title": "manual"})
+        self.engine.execute(self.store.get(manual))
+        verification = self.ready({"track": "research", "title": "verification"})
+        self.engine.execute(self.store.get(verification))
+        self.engine.submit(verification, "step-5", "summary", "artifact")
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(dispatch(SimpleNamespace(cmd="next", explain=True), self.engine), 0)
+        text = output.getvalue()
+        self.assertIn("优先级分数", text)
+        self.assertIn("本批累计预算可执行", text)
+        self.assertIn("本批累计预算不足", text)
+        self.assertIn("需人工推进", text)
+        self.assertIn("需独立验证者 verify", text)
+        self.assertIn("暂停 1 项", text)
+        default = StringIO()
+        with redirect_stdout(default):
+            dispatch(SimpleNamespace(cmd="next", explain=False), self.engine)
+        self.assertNotIn("优先级分数", default.getvalue())
+
+    def test_next_explain_uses_cumulative_budget(self):
+        self.ready({"track": "research", "title": "first", "tokens": 7000, "attention": 5})
+        self.ready({"track": "research", "title": "second", "tokens": 7000, "attention": 5})
+        output = StringIO()
+        with redirect_stdout(output):
+            dispatch(SimpleNamespace(cmd="next", explain=True), self.engine)
+        text = output.getvalue()
+        self.assertEqual(text.count("本批累计预算可执行"), 1)
+        self.assertEqual(text.count("本批累计预算不足"), 1)
+
+    def test_next_explain_respects_batch_slot_limit(self):
+        for index in range(5):
+            self.ready({"track": "research", "title": f"task {index}", "tokens": 10, "attention": 1})
+        output = StringIO()
+        with redirect_stdout(output):
+            dispatch(SimpleNamespace(cmd="next", explain=True), self.engine)
+        text = output.getvalue()
+        self.assertEqual(text.count("本批累计预算可执行"), 4)
+        self.assertIn("本批数量上限已满", text)
 
     def test_search_handles_unicode_casefold_variants(self):
         uid = self.new({"track": "research", "title": "ΟΣ ﬁ"})
@@ -403,6 +514,36 @@ class Integration(Case):
         self.assertEqual(git(history, "rev-parse", "HEAD").strip(), head)
         self.assertEqual((outside / "task-0001.md").read_text(encoding="utf-8"), docs["task-0001.md"])
         self.assertFalse((history / "task-0001.md").exists())
+
+    def test_snapshot_rejects_linked_history_parent_directory(self):
+        self.new()
+        docs = documents(self.store, self.store.tasks())
+        history = self.home / "history"
+        outside = self.base / "outside-history"
+        outside.mkdir()
+        history.rename(self.base / "history-original")
+        if os.name == "nt":
+            proc = subprocess.run(
+                ["cmd.exe", "/d", "/c", "mklink", "/J", str(history), str(outside)],
+                capture_output=True,
+                timeout=10,
+            )
+            if proc.returncode:
+                self.skipTest("当前系统无法创建 Junction")
+        else:
+            os.symlink(outside, history, target_is_directory=True)
+
+        def remove_link():
+            if os.path.lexists(history):
+                if os.name == "nt":
+                    os.rmdir(history)
+                else:
+                    os.unlink(history)
+
+        self.addCleanup(remove_link)
+        with self.assertRaisesRegex(ValueError, "历史目录路径异常"):
+            snapshot(self.store, docs)
+        self.assertEqual(list(outside.iterdir()), [])
 
     def snapshot_pair(self):
         for index in range(2):
@@ -758,10 +899,64 @@ class Integration(Case):
                     return SimpleNamespace(fetchall=lambda: [])
                 raise AssertionError(sql)
 
-        store = SimpleNamespace(home=self.home, db=Database())
+        store = SimpleNamespace(home=self.home, db=Database(), tasks=lambda: [])
         engine = SimpleNamespace(store=store, policy=self.policy)
         with redirect_stdout(StringIO()):
             self.assertEqual(dispatch(SimpleNamespace(cmd="doctor"), engine), 1)
+
+    def test_doctor_reports_tasks_backups_and_history_state(self):
+        self.delivered()
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(dispatch(SimpleNamespace(cmd="doctor"), self.engine), 0)
+        text = output.getvalue()
+        self.assertIn("未读交付 1", text)
+        self.assertIn("备份 无", text)
+        self.assertIn("历史 尚未初始化", text)
+
+        snapshot(self.store, documents(self.store, self.store.tasks()))
+        self.store.backup()
+        output = StringIO()
+        with redirect_stdout(output):
+            dispatch(SimpleNamespace(cmd="doctor"), self.engine)
+        text = output.getvalue()
+        self.assertIn("备份 1 个", text)
+        self.assertIn("历史 干净", text)
+
+        (self.home / "history" / "task-0001.md").write_text("changed", encoding="utf-8")
+        output = StringIO()
+        with redirect_stdout(output):
+            dispatch(SimpleNamespace(cmd="doctor"), self.engine)
+        self.assertIn("历史 有未提交修改", output.getvalue())
+
+    def test_doctor_reports_pending_snapshot_and_remote_history(self):
+        self.new()
+        snapshot(self.store, documents(self.store, self.store.tasks()))
+        history = self.home / "history"
+        (history / ".git" / "idle-snapshot.json").write_text(
+            json.dumps({"version": 1, "original_head": "", "hashes": {}}), encoding="utf-8"
+        )
+        git(history, "remote", "add", "origin", "https://example.test/history.git")
+        output = StringIO()
+        with redirect_stdout(output):
+            dispatch(SimpleNamespace(cmd="doctor"), self.engine)
+        text = output.getvalue()
+        self.assertIn("有待恢复快照", text)
+        self.assertIn("已配置远端", text)
+        (history / ".git" / "idle-snapshot.json").write_text("{}", encoding="utf-8")
+        output = StringIO()
+        with redirect_stdout(output):
+            dispatch(SimpleNamespace(cmd="doctor"), self.engine)
+        self.assertIn("恢复记录异常", output.getvalue())
+
+    def test_doctor_reports_resource_preflight_without_changing_exit_semantics(self):
+        output = StringIO()
+        with (
+            patch("idle_intelligence.cli.headroom", return_value="磁盘余量不足"),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(dispatch(SimpleNamespace(cmd="doctor"), self.engine), 0)
+        self.assertIn("资源预检 磁盘余量不足", output.getvalue())
 
     def test_all_functional_directories_have_guides(self):
         paths = [

@@ -3,8 +3,9 @@
 batch = 4
 seconds = 1800
 workspace_mb = 10240
-min_free_mb = 512
-min_available_memory_mb = 1024
+# Functional tests must not depend on host capacity; resource tests inject thresholds.
+min_free_mb = 0
+min_available_memory_mb = 0
 max_input_kb = 256
 max_attention_minutes = 20
 planned_tokens = 12000

@@ -18,13 +18,14 @@ from . import __version__
 from .demo import demo
 from .discovery import candidates
 from .engine import Engine, next_action, status
-from .gitops import history_log, scan, snapshot
-from .inputs import parse, read_text
-from .metrics import metrics
+from .gitops import git, history_log, load_pending, scan, snapshot
+from .inputs import parse, plain_file, read_text
+from .metrics import coverage, metrics
 from .policy import DEFAULT_HOME, Policy, encode
 from .reports import documents, export, headline, highlighted, markdown, task_search
-from .scheduler import available_memory_mb, ranked, run
-from .store import Store
+from .rounds import plain
+from .scheduler import available_memory_mb, headroom, ranked, run
+from .store import Store, inspect_backup
 from .worker import assist
 
 
@@ -99,7 +100,8 @@ def parser():
     c.add_argument("--limit", type=int, help="本轮最多处理几项")
     c.add_argument("--tokens", type=int, help="本轮预计 Token 上限")
     c.add_argument("--minutes", type=int, help="本轮预计人工分钟上限")
-    command("next", "按优先级查看下一步")
+    c = command("next", "按优先级查看下一步")
+    c.add_argument("--explain", action="store_true", help="显示排序分数、预算和停滞原因")
     command("board", "只更新看板与交接单", open_page=True)
     command("doctor", "检查环境、数据库、角色和资源限制")
     c = command("add", "录入自由题，等待 PI 立项")
@@ -174,8 +176,10 @@ def parser():
     c.add_argument("--ref", required=True, help="唯一凭据编号，勿填机密")
     c.add_argument("--amount", help="金额单位为元，支持两位小数，分钟与 Token 为整数")
     c.add_argument("--note", required=True)
-    command("stats", "查看实际投入、收益、复核与复用")
-    command("backup", "在线备份并检查 SQLite 完整性")
+    c = command("stats", "查看实际投入、收益、复核与复用")
+    c.add_argument("--coverage", action="store_true", help="查看反馈、用量登记和阶段分布覆盖率")
+    c = command("backup", "在线备份并检查 SQLite 完整性")
+    c.add_argument("--check", type=Path, metavar="FILE", help="只读检查指定备份是否可恢复")
     command("snapshot", "用独立本地 Git 保存报告快照").add_argument(
         "--round", help="同时归档指定日期的轮次材料，如 2026-12-19，已有副本只校验"
     )
@@ -214,6 +218,35 @@ def print_task(t):
     )
 
 
+def explain_task(task, policy, tokens, minutes, slots):
+    enabled = task["track"] in policy.enabled
+    if task["stage"] in ("checking", "ready") and slots <= 0:
+        budget = "本批数量上限已满"
+    elif task["stage"] == "checking":
+        budget = (
+            "自动复核不占模型预算"
+            if task["data"] is not None
+            else "需独立验证者 verify，run 不处理"
+        )
+        if task["data"] is not None:
+            slots -= 1
+    elif task["stage"] != "ready":
+        budget = "需人工推进，run 不处理此阶段"
+    else:
+        if enabled and task["tokens"] <= tokens and task["attention"] <= minutes:
+            budget = "本批累计预算可执行"
+            tokens -= task["tokens"]
+            minutes -= task["attention"]
+            slots -= 1
+        else:
+            budget = "本批累计预算不足或方向停用"
+    print(
+        f"      优先级分数 {policy.score(task):.3f} · 预估 Token {task['tokens']} · "
+        f"人工 {task['attention']} 分钟 · 方向{'启用' if enabled else '停用'} · {budget}"
+    )
+    return tokens, minutes, slots
+
+
 def panel(path, should_open):
     print(f"看板  {printable(path)}")
     if should_open and not webbrowser.open(path.as_uri()):
@@ -234,6 +267,48 @@ def batch(result):
     for error in result["errors"]:
         print(printable(error), file=sys.stderr)
     return int(bool(result["stop"] or result["errors"]))
+
+
+def history_diagnostics(history):
+    if not plain(history, directory=True):
+        return ["历史 目录路径异常"]
+    if not (history / ".git").is_dir():
+        return ["历史 尚未初始化" if not any(history.iterdir()) else "历史 目录非空但未初始化"]
+    if not plain(history / ".git", directory=True):
+        return ["历史 Git 目录路径异常"]
+    lines = []
+    try:
+        if Path(git(history, "rev-parse", "--show-toplevel").strip()).resolve() != history.resolve():
+            lines.append("历史 工作树路径异常")
+        if git(history, "rev-parse", "--is-bare-repository").strip() != "false":
+            lines.append("历史 是裸库")
+        if git(history, "remote").strip():
+            lines.append("历史 已配置远端（snapshot 会拒绝）")
+        if (history / ".git" / "idle-snapshot.json").exists():
+            try:
+                load_pending(history)
+            except ValueError:
+                lines.append("历史 恢复记录异常（snapshot 会拒绝，请检查）")
+            else:
+                lines.append("历史 有待恢复快照（下次 snapshot 自动接管匹配残留）")
+        if git(history, "status", "--porcelain", "--untracked-files=all").strip():
+            lines.append("历史 有未提交修改（snapshot 会拒绝）")
+    except (OSError, ValueError) as exc:
+        lines.append(f"历史 检查失败：{printable(exc)}")
+    return lines or ["历史 干净"]
+
+
+def check_backup(path):
+    report = inspect_backup(path)
+    print("备份可恢复", printable(path))
+    print("SHA-256", report["sha256"])
+    print(
+        "完整性 ok · 外键 正常 · 版本 1 · "
+        f"任务 {report['counts']['task']} · 事件 {report['counts']['event']} · "
+        f"收据 {report['counts']['receipt']}"
+    )
+    print("仅覆盖数据库；inbox 和 rounds 独立文件需单独保管。")
+    return 0
 
 
 def collect(args, policy, engine=None):
@@ -265,19 +340,27 @@ def dispatch(a, e):
     uid, by = getattr(a, "id", None), getattr(a, "by", None)
     changed, result = None, 0
     if cmd in ("list", "next", "search", "inbox"):
+        ranked_tasks = None
         with store.read_snapshot():
             tasks = store.tasks()
+            all_tasks = tasks
             if cmd == "search":
                 query = " ".join(a.query.split()).casefold()
                 tasks = [t for t in tasks if query in task_search(t, store.events(t["id"]))]
         if cmd == "next":
-            tasks = ranked(tasks, policy)[:5]
+            ranked_tasks = ranked(tasks, policy)
+            tasks = ranked_tasks[:5]
         if cmd == "list" and a.track:
             tasks = [t for t in tasks if t["track"] == a.track]
         if cmd == "inbox":
             tasks = [t for t in tasks if highlighted(t, policy)]
+        tokens = policy.limits["planned_tokens"]
+        minutes = policy.limits["max_attention_minutes"]
+        slots = policy.limits["batch"]
         for task in tasks:
             print_task(task)
+            if cmd == "next" and getattr(a, "explain", False):
+                tokens, minutes, slots = explain_task(task, policy, tokens, minutes, slots)
             if cmd == "inbox":
                 print("      ", printable(headline(task)))
         if not tasks:
@@ -285,6 +368,11 @@ def dispatch(a, e):
                 "没有匹配的任务。"
                 if cmd != "next"
                 else "暂无待办。放入材料后运行 run，或用 demo --open 体验。"
+            )
+        if cmd == "next" and getattr(a, "explain", False):
+            print(
+                f"未显示 {max(0, len(ranked_tasks) - len(tasks))} 项 · "
+                f"暂停 {sum(t['paused'] for t in all_tasks)} 项"
             )
         return 0
     elif cmd == "doctor":
@@ -301,8 +389,21 @@ def dispatch(a, e):
         foreign = store.db.execute("PRAGMA foreign_key_check").fetchall()
         print("完整性", "；".join(integrity))
         print("外键", "正常" if not foreign else f"{len(foreign)} 条异常")
+        tasks = store.tasks()
+        active = sum(t["stage"] not in ("delivered", "closed") and not t["paused"] for t in tasks)
+        waiting = sum(t["stage"] in ("review", "decision") for t in tasks)
+        unread = sum(highlighted(t, policy) for t in tasks)
+        print("任务", f"共 {len(tasks)} · 活跃 {active} · 待评审/终审 {waiting} · 未读交付 {unread}")
+        backups = sorted(
+            path for path in (store.home / "backups").glob("state-*.sqlite3") if plain_file(path)
+        )
+        print("备份", f"{len(backups)} 个 · 最新 {printable(backups[-1].name)}" if backups else "无")
+        for line in history_diagnostics(store.home / "history"):
+            print(line)
         memory = available_memory_mb()
         print("可用内存", f"{memory} MB" if memory is not None else "当前系统无法读取")
+        reason = headroom(store.home, policy.limits)
+        print("资源预检", reason or "通过")
         print("公开检索", encode(policy.discovery))
         print("PI", *policy.leaders, "· 交接角色", *policy.workers)
         print("自动发送", "已配置开启（需自行确认零工具）" if policy.allow_send else "默认禁用")
@@ -318,7 +419,8 @@ def dispatch(a, e):
         return 0
     elif cmd == "stats":
         with store.read_snapshot():
-            values = metrics(store.tasks(), store.receipts())
+            tasks, receipts = store.tasks(), store.receipts()
+            values = coverage(tasks, receipts) if a.coverage else metrics(tasks, receipts)
         for k, v in values.items():
             print(f"{k}  {v}")
         return 0
@@ -326,6 +428,8 @@ def dispatch(a, e):
         print("\n".join(printable(line) for line in history_log(store).splitlines()))
         return 0
     elif cmd == "backup":
+        if a.check is not None:
+            return check_backup(a.check)
         print("备份已校验", store.backup())
         return 0
     elif cmd == "snapshot":
@@ -400,6 +504,8 @@ def dispatch(a, e):
 def main(argv=None):
     a = parser().parse_args(argv)
     try:
+        if a.cmd == "backup" and a.check is not None:
+            return check_backup(a.check)
         policy = Policy.load()
         if a.cmd == "collect" and a.preview:
             return collect(a, policy)
