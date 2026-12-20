@@ -24,6 +24,9 @@ class Worker(Case):
     def assert_fake_acp_failure(self, scenario, message):
         uid = self.checked()
         before = self.store.get(uid)
+        self.engine.policy = replace(
+            self.policy, limits=dict(self.policy.limits, seconds=5)
+        )
         script = self.base / "fake_dsh.py"
         script.write_text(
             textwrap.dedent(
@@ -36,6 +39,8 @@ class Worker(Case):
                 scenario = os.environ["IDLE_TEST_SCENARIO"]
                 if scenario == "malformed":
                     print("not-json", flush=True)
+                elif scenario == "deep_json":
+                    print("[" * 100000 + "0" + "]" * 100000, flush=True)
                 elif scenario == "timeout":
                     time.sleep(30)
                 """
@@ -45,21 +50,16 @@ class Worker(Case):
         log = self.base / "fake-dsh-cwd.txt"
         processes = []
         real_create = asyncio.create_subprocess_exec
-        real_wait = asyncio.wait_for
 
         async def spawn(*args, **kwargs):
             process = await real_create(sys.executable, str(script), *args[1:], **kwargs)
             processes.append(process)
             return process
 
-        async def fast_wait(awaitable, timeout):
-            return await real_wait(awaitable, 0.2 if timeout > 4 else timeout)
-
         with (
             patch.dict(os.environ, {"IDLE_TEST_SCENARIO": scenario, "IDLE_TEST_LOG": str(log)}),
             patch("idle_intelligence.worker.shutil.which", return_value="dsh"),
             patch("idle_intelligence.worker.asyncio.create_subprocess_exec", side_effect=spawn),
-            patch("idle_intelligence.worker.asyncio.wait_for", side_effect=fast_wait),
             self.assertRaisesRegex(ValueError, message),
         ):
             assist(self.engine, uid, "step-5", True)
@@ -74,6 +74,9 @@ class Worker(Case):
 
     def test_real_subprocess_malformed_output_leaves_task_unchanged(self):
         self.assert_fake_acp_failure("malformed", "格式有变化")
+
+    def test_real_subprocess_deep_json_leaves_task_unchanged(self):
+        self.assert_fake_acp_failure("deep_json", "格式有变化")
 
     def test_real_subprocess_timeout_kills_process_and_cleans_temp(self):
         self.assert_fake_acp_failure("timeout", "超时")
@@ -155,6 +158,10 @@ class Worker(Case):
         ]:
             with self.assertRaises(ValueError):
                 parse_answer(text, "review")
+
+    def test_parse_answer_preserves_body_whitespace(self):
+        summary, body = parse_answer(json.dumps({"summary": "s", "body": "  code\n\n"}), "working")
+        self.assertEqual((summary, body), ("s", "  code\n\n"))
 
     def test_exact_model_or_stop(self):
         opened = {"sessionId": "s", "models": {"availableModels": [{"modelId": STEP5}]}}

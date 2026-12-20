@@ -199,13 +199,14 @@ def dispatch(a, e):
     uid, by = getattr(a, "id", None), getattr(a, "by", None)
     changed, result = None, 0
     if cmd in ("list", "next", "search", "inbox"):
-        tasks = store.tasks()
+        with store.read_snapshot():
+            tasks = store.tasks()
+            if cmd == "search":
+                tasks = [t for t in tasks if a.query.casefold() in markdown(t, store.events(t["id"])).casefold()]
         if cmd == "next":
             tasks = ranked(tasks, policy)[:5]
         if cmd == "list" and a.track:
             tasks = [t for t in tasks if t["track"] == a.track]
-        if cmd == "search":
-            tasks = [t for t in tasks if a.query.casefold() in markdown(t, store.events(t["id"])).casefold()]
         if cmd == "inbox":
             tasks = [t for t in tasks if highlighted(t, policy)]
         for task in tasks:
@@ -229,7 +230,10 @@ def dispatch(a, e):
             shutil.which("git") or "未安装",
         )
         print("工作区", store.home)
-        print("完整性", store.db.execute("PRAGMA quick_check").fetchone()[0])
+        integrity = [row[0] for row in store.db.execute("PRAGMA quick_check")]
+        foreign = store.db.execute("PRAGMA foreign_key_check").fetchall()
+        print("完整性", "；".join(integrity))
+        print("外键", "正常" if not foreign else f"{len(foreign)} 条异常")
         memory = available_memory_mb()
         print("可用内存", f"{memory} MB" if memory is not None else "当前系统无法读取")
         print("公开检索", encode(policy.discovery))
@@ -237,13 +241,16 @@ def dispatch(a, e):
         print("dsh", shutil.which("dsh") or "未发现", "· agy", shutil.which("agy") or "未发现")
         print("命令存在不代表已授权或有余额。默认不调用外部模型。")
         print("策略", encode(policy.limits))
-        return 0
+        return int(integrity != ["ok"] or bool(foreign))
     elif cmd == "show":
-        task, events = store.get(uid), store.events(uid)
+        with store.read_snapshot():
+            task, events = store.get(uid), store.events(uid)
         print(encode({"task": task, "events": events}) if a.json else markdown(task, events))
         return 0
     elif cmd == "stats":
-        for k, v in metrics(store.tasks(), store.receipts()).items():
+        with store.read_snapshot():
+            values = metrics(store.tasks(), store.receipts())
+        for k, v in values.items():
             print(f"{k}  {v}")
         return 0
     elif cmd == "history":
@@ -254,7 +261,7 @@ def dispatch(a, e):
         return 0
     elif cmd == "snapshot":
         version = snapshot(
-            store, documents(store, store.tasks()), round_name=a.round, max_bytes=policy.max_bytes
+            store, documents(store), round_name=a.round, max_bytes=policy.max_bytes
         )
         print("本地报告版本", version)
         if a.round is not None:

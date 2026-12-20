@@ -26,7 +26,7 @@ def metrics(tasks, receipts):
             return "未记录"
         if observed != done:
             return f"已记 {len(observed)}/{len(done)} 项"
-        effort = total(kind)
+        effort = sum(r["amount"] for r in receipts if r["kind"] == kind and r["task"] in done)
         if not effort:
             return "分母为零"
         return f"{len(done) * scale / effort:.3g}"

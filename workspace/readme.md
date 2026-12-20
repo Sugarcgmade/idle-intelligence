@@ -14,4 +14,4 @@
 
 个人看板顶部会出现最近一份轮次报告。日期目录按 `YYYY-MM-DD` 命名，同一天第二轮用 `-02`。放入 readme.md 和 agent.md，想在看板直达时再准备离线 index.html。其余材料按业务线命名，如 research-frames.csv，使用 bounty、opensource、research、insight 之一和连字符开头。支持小写字母、数字、短横线和下划线，扩展名为 md、txt、patch、py、csv 或 json。
 
-归档前先检查目录无私密凭据。每轮最多 64 份普通 UTF-8 文本，沿用单文件输入限制，默认 256 KB。请勿放链接或子目录。运行 `python idle.py snapshot --round 2026-12-19`，命令逐份比对 Git 中的字节。需要恢复时，从 `history/rounds/日期` 复制到新的空目录再核对。保持 history 里的原件不变。
+归档前先检查目录无私密凭据。每轮最多 64 份普通 UTF-8 文本，沿用单文件输入限制，默认 256 KB。请勿放链接或子目录。运行 `python idle.py snapshot --round 2026-12-19`，命令逐份比对 Git 中的字节。若上次归档中断，下次只接管与当前生成内容完全一致的残留；发现人工修改会拒绝覆盖。需要恢复时，从 `history/rounds/日期` 复制到新的空目录再核对。保持 history 里的原件不变。

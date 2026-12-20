@@ -1,8 +1,13 @@
 """SQLite event log with version-checked writes and replay-safe feedback."""
 
 import json
+import os
 import sqlite3
+import tempfile
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
 
 from tracks.fields import require
 
@@ -220,6 +225,17 @@ class Store:
     def __exit__(self, *_):
         self.db.close()
 
+    @contextmanager
+    def read_snapshot(self):
+        self.db.execute("SAVEPOINT store_read")
+        try:
+            yield
+        except BaseException:
+            self.db.execute("ROLLBACK TO store_read")
+            raise
+        finally:
+            self.db.execute("RELEASE store_read")
+
     @staticmethod
     def _task(row):
         return dict(json.loads(row["body"]), id=row["id"], rev=row["revision"])
@@ -311,22 +327,23 @@ class Store:
 
     def backup(self):
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-        path = self.home / "backups" / f"state-{stamp}.sqlite3"
-        created = False
+        path = self.home / "backups" / f"state-{stamp}-{uuid4().hex}.sqlite3"
+        fd, name = tempfile.mkstemp(dir=path.parent, prefix=".state-", suffix=".sqlite3")
+        os.close(fd)
+        temporary = Path(name)
         try:
-            with path.open("xb"):
-                created = True
-            target = sqlite3.connect(path)
+            target = sqlite3.connect(temporary)
             try:
                 self.db.backup(target)
                 require(target.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "备份完整性检查失败")
                 require(not target.execute("PRAGMA foreign_key_check").fetchall(), "备份关联检查失败")
             finally:
                 target.close()
+            require(not os.path.lexists(path), "备份路径已存在，未覆盖")
+            os.replace(temporary, path)
         except BaseException:
             try:
-                if created:
-                    path.unlink(missing_ok=True)
+                temporary.unlink(missing_ok=True)
             except OSError:
                 pass
             raise

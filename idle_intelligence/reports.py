@@ -73,8 +73,11 @@ def markdown(task, events):
     return "\n\n".join(lines) + "\n"
 
 
-def documents(store, tasks):
-    return {f"task-{t['id']:04}.md": markdown(t, store.events(t["id"])) for t in tasks}
+def documents(store, tasks=None):
+    with store.read_snapshot():
+        if tasks is None:
+            tasks = store.tasks()
+        return {f"task-{t['id']:04}.md": markdown(t, store.events(t["id"])) for t in tasks}
 
 
 def detail(title, value):
@@ -183,14 +186,19 @@ def atomic_write(path, content):
 def export(store, policy, demo=False):
     with exclusive(store.home, "export"):
         folder = store.home / "reports"
-        tasks = store.tasks()
-        notes = {}
-        for task in tasks:
-            uid = task["id"]
-            events = store.events(uid)
-            atomic_write(folder / f"task-{uid:04}.md", markdown(task, events))
-            notes[uid] = [event["note"] for event in events if event["action"] == "note"]
+        with store.read_snapshot():
+            tasks = store.tasks()
+            rendered = []
+            notes = {}
+            for task in tasks:
+                uid = task["id"]
+                events = store.events(uid)
+                rendered.append((f"task-{uid:04}.md", markdown(task, events)))
+                notes[uid] = [event["note"] for event in events if event["action"] == "note"]
+            receipts = store.receipts()
+        for name, content in rendered:
+            atomic_write(folder / name, content)
         target = folder / "index.html"
         recent = None if demo else latest_round(store.home)
-        atomic_write(target, dashboard(tasks, policy, store.receipts(), demo, recent, notes))
+        atomic_write(target, dashboard(tasks, policy, receipts, demo, recent, notes))
         return target

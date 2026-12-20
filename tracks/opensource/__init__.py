@@ -9,8 +9,52 @@ from urllib.parse import quote, unquote
 
 from ..fields import keys, require, string
 
-LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\((?P<url>[^()\s<>]+)\)")
+LINK = re.compile(r"\[[^\]\n]*\]\((?P<url>[^()\s<>]+)\)")
 FENCE = re.compile(r"^\s{0,3}(\x60{3,}|~{3,})")
+
+
+def escaped(text, index):
+    count = 0
+    index -= 1
+    while index >= 0 and text[index] == "\\":
+        count += 1
+        index -= 1
+    return count % 2 == 1
+
+
+def mask_comments(line, in_comment):
+    masked = list(line)
+    index = 0
+    while index < len(line):
+        if in_comment:
+            end = line.find("-->", index)
+            stop = len(line) if end < 0 else end + 3
+            for position in range(index, stop):
+                if line[position] not in "\r\n":
+                    masked[position] = " "
+            if end < 0:
+                return "".join(masked), True
+            index = stop
+            in_comment = False
+        else:
+            search = index
+            while True:
+                start = line.find("<!--", search)
+                if start < 0:
+                    return "".join(masked), False
+                if escaped(line, start):
+                    search = start + 4
+                    continue
+                end = line.find("-->", start + 4)
+                stop = len(line) if end < 0 else end + 3
+                for position in range(start, stop):
+                    if line[position] not in "\r\n":
+                        masked[position] = " "
+                if end < 0:
+                    return "".join(masked), True
+                index = stop
+                break
+    return "".join(masked), in_comment
 
 
 def validate(data):
@@ -55,32 +99,48 @@ def inspect(data, documents):
         root = posixpath.dirname(path)
         lines = []
         fence = None
+        in_comment = False
         for i, line in enumerate(text.splitlines(keepends=True), 1):
-            marker = FENCE.match(line)
-            if marker:
-                mark = marker[1]
-                if not fence:
-                    fence = mark
-                elif mark.startswith(fence) and not line[marker.end() :].strip():
+            if fence:
+                marker = FENCE.match(line)
+                if marker and marker[1].startswith(fence) and not line[marker.end() :].strip():
                     fence = None
                 lines.append(line)
                 continue
-            if fence or "\x60" in line or line.startswith(("    ", "\t")):
+            if not in_comment:
+                marker = FENCE.match(line)
+                if marker:
+                    fence = marker[1]
+                    lines.append(line)
+                    continue
+                if "\x60" in line or line.startswith(("    ", "\t")):
+                    lines.append(line)
+                    continue
+            visible, in_comment = mask_comments(line, in_comment)
+            if "\x60" in visible or line.startswith(("    ", "\t")):
                 lines.append(line)
                 continue
 
-            def replace(match, root=root, path=path, line_no=i):
+            edits = []
+
+            def inspect_match(match, root=root, path=path, line_no=i):
                 nonlocal checked
+                if escaped(visible, match.start()):
+                    return
+                if match.start() and visible[match.start() - 1] == "!" and not escaped(
+                    visible, match.start() - 1
+                ):
+                    return
                 url = match["url"]
                 if re.match(r"[/#?]|[a-zA-Z][\w+.-]*:", url):
-                    return match[0]
+                    return
                 raw = re.split("[?#]", url, maxsplit=1)[0]
                 target = posixpath.normpath(posixpath.join(root, unquote(raw)))
                 if not target.lower().endswith((".md", ".markdown")):
-                    return match[0]
+                    return
                 checked += 1
                 if os.path.normcase(target) in known_paths:
-                    return match[0]
+                    return
                 candidates = by_name[posixpath.basename(target).casefold()]
                 suggestion = None
                 if len(candidates) == 1:
@@ -88,9 +148,14 @@ def inspect(data, documents):
                 findings.append([path, line_no, url, suggestion])
                 if len(findings) > 300:
                     raise ValueError("断链超过 300 条，请缩小文档范围")
-                return match[0][: match.start("url") - match.start()] + (suggestion or url) + ")"
+                replacement = match[0][: match.start("url") - match.start()] + (suggestion or url) + ")"
+                edits.append((match.start(), match.end(), replacement))
 
-            lines.append(LINK.sub(replace, line))
+            for match in LINK.finditer(visible):
+                inspect_match(match)
+            for start, end, replacement in reversed(edits):
+                line = line[:start] + replacement + line[end:]
+            lines.append(line)
         corrected[path] = "".join(lines)
     return checked, findings, corrected
 

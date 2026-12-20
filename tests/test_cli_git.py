@@ -1,9 +1,11 @@
 import json
+import os
 import shutil
 import subprocess
 import sys
+from unittest.mock import patch
 
-from idle_intelligence import __version__
+from idle_intelligence import __version__, gitops
 from idle_intelligence.cli import amount
 from idle_intelligence.demo import demo
 from idle_intelligence.gitops import git, history_log, scan, scan_title, snapshot
@@ -24,7 +26,7 @@ class Integration(Case):
         )
         self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
-        return proc.stdout if expected == 0 else proc.stderr
+        return proc.stdout + proc.stderr
 
     def test_cli_real_paths_encoding_and_flow(self):
         self.assertIn("待立项", self.cli("import", str(ROOT / "tracks/bounty/example.json")))
@@ -71,6 +73,17 @@ class Integration(Case):
         invalid.write_bytes(b"\xff")
         self.assertIn("未完成", self.cli("import", str(invalid), expected=1))
 
+    def test_doctor_reports_foreign_key_violations(self):
+        self.store.db.execute("PRAGMA foreign_keys=OFF")
+        self.store.db.execute(
+            "INSERT INTO receipt VALUES (?,?,?,?,?)", ("orphan", 999, "income", 100, "bad")
+        )
+        self.store.db.commit()
+        self.store.db.execute("PRAGMA foreign_keys=ON")
+        output = self.cli("doctor", expected=1)
+        self.assertIn("外键", output)
+        self.assertIn("异常", output)
+
     def test_backup_restores_into_a_clean_workspace(self):
         uid = self.delivered()
         self.engine.feedback(uid, "sale", "income", 1234, "received")
@@ -113,6 +126,29 @@ class Integration(Case):
         self.cli("add", "insight", "new")
         self.cli("reuse", "2", "1", "--by", "codex", "--note", "transfer")
         self.assertEqual(self.store.get(2)["links"], [1])
+
+    def test_submit_and_verify_preserve_artifact_whitespace(self):
+        self.cli("add", "research", "manual artifact")
+        self.cli("plan", "1", "--by", "codex", "--why", "test", "--criterion", "exact bytes")
+        self.cli("run")
+        answer = self.base / "answer.md"
+        body = "  indented code\n\n"
+        answer.write_bytes(body.encode("utf-8"))
+        self.cli("submit", "1", str(answer), "--summary", "结论", "--by", "worker")
+        task = json.loads(self.cli("show", "1", "--json"))["task"]
+        self.assertEqual(task["result"]["body"], body)
+        copied = self.base / "copied.md"
+        copied.write_bytes((body + "  \n").encode("utf-8"))
+        self.assertIn(
+            "不能直接复制",
+            self.cli("verify", "1", "pass", "--by", "verifier", "--proof", str(copied), expected=1),
+        )
+        proof = self.base / "proof.md"
+        evidence = "  independent measurement\n\n"
+        proof.write_bytes(evidence.encode("utf-8"))
+        self.cli("verify", "1", "pass", "--by", "verifier", "--proof", str(proof))
+        task = json.loads(self.cli("show", "1", "--json"))["task"]
+        self.assertEqual(task["proof"]["evidence"], evidence)
 
     def test_demo_isolated_reentry(self):
         self.new()
@@ -186,9 +222,305 @@ class Integration(Case):
         snapshot(self.store, docs)
         path = self.home / "history/task-0001.md"
         path.write_text("personal edit", encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "未提交"):
+        with self.assertRaisesRegex(ValueError, "不一致"):
             snapshot(self.store, docs)
         self.assertEqual(path.read_text(encoding="utf-8"), "personal edit")
+
+    def test_snapshot_rejects_redirected_history_worktree(self):
+        self.new()
+        docs = documents(self.store, self.store.tasks())
+        commit = snapshot(self.store, docs)
+        history = self.home / "history"
+        outside = self.base / "outside"
+        outside.mkdir()
+        shutil.move(history / "task-0001.md", outside / "task-0001.md")
+        git(history, "config", "core.worktree", str(outside))
+        head = git(history, "rev-parse", "HEAD").strip()
+        self.engine.note(1, "owner", "changed")
+        with self.assertRaisesRegex(ValueError, "工作树路径异常"):
+            snapshot(self.store, documents(self.store, self.store.tasks()))
+        self.assertEqual(git(history, "rev-parse", "HEAD").strip(), head)
+        self.assertEqual((outside / "task-0001.md").read_text(encoding="utf-8"), docs["task-0001.md"])
+        self.assertFalse((history / "task-0001.md").exists())
+
+    def snapshot_pair(self):
+        for index in range(2):
+            raw = self.sample()
+            raw["title"] = f"Task {index}"
+            self.new(raw)
+        return documents(self.store, self.store.tasks())
+
+    def test_snapshot_recovers_from_partial_report_write(self):
+        original = self.snapshot_pair()
+        snapshot(self.store, original)
+        head = git(self.home / "history", "rev-parse", "HEAD").strip()
+        self.engine.note(1, "owner", "changed")
+        changed = documents(self.store, self.store.tasks())
+        real_replace = os.replace
+
+        def fail_second(source, destination):
+            if str(destination).endswith("task-0002.md"):
+                raise OSError("disk full")
+            return real_replace(source, destination)
+
+        with patch("idle_intelligence.gitops.os.replace", side_effect=fail_second):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                snapshot(self.store, changed)
+        history = self.home / "history"
+        self.assertEqual(git(history, "rev-parse", "HEAD").strip(), head)
+        self.assertEqual((history / "task-0001.md").read_text(encoding="utf-8"), changed["task-0001.md"])
+        self.assertEqual((history / "task-0002.md").read_text(encoding="utf-8"), original["task-0002.md"])
+        self.assertNotEqual(snapshot(self.store, changed), head)
+        self.assertIn("changed", (history / "task-0001.md").read_text(encoding="utf-8"))
+        self.assertEqual(git(history, "status", "--porcelain", "--untracked-files=all"), "")
+
+    def test_snapshot_recovers_from_git_add_failure(self):
+        original = self.snapshot_pair()
+        snapshot(self.store, original)
+        self.engine.note(1, "owner", "changed")
+        changed = documents(self.store, self.store.tasks())
+        real_git = git
+
+        def fail_add(*args, **kwargs):
+            if len(args) > 1 and args[1] == "add":
+                raise OSError("add failed")
+            return real_git(*args, **kwargs)
+
+        with patch("idle_intelligence.gitops.git", side_effect=fail_add):
+            with self.assertRaisesRegex(OSError, "add failed"):
+                snapshot(self.store, changed)
+        history = self.home / "history"
+        self.assertEqual((history / "task-0001.md").read_text(encoding="utf-8"), changed["task-0001.md"])
+        previous = git(history, "rev-parse", "--short", "HEAD").strip()
+        self.assertNotEqual(snapshot(self.store, changed), previous)
+        self.assertEqual(git(history, "status", "--porcelain", "--untracked-files=all"), "")
+
+    def test_first_snapshot_recovers_from_git_add_failure(self):
+        docs = self.snapshot_pair()
+        real_git = git
+
+        def fail_add(*args, **kwargs):
+            if len(args) > 1 and args[1] == "add":
+                raise OSError("add failed")
+            return real_git(*args, **kwargs)
+
+        with patch("idle_intelligence.gitops.git", side_effect=fail_add):
+            with self.assertRaisesRegex(OSError, "add failed"):
+                snapshot(self.store, docs)
+        history = self.home / "history"
+        self.assertEqual(git(history, "rev-parse", "--verify", "HEAD", optional=True), "")
+        self.assertTrue((history / "task-0001.md").is_file())
+        snapshot(self.store, docs)
+        self.assertEqual(git(history, "status", "--porcelain", "--untracked-files=all"), "")
+
+    def test_snapshot_recovers_from_interrupted_commit(self):
+        original = self.snapshot_pair()
+        snapshot(self.store, original)
+        self.engine.note(1, "owner", "changed")
+        changed = documents(self.store, self.store.tasks())
+        real_git = git
+
+        def interrupt_commit(*args, **kwargs):
+            if len(args) > 1 and args[1] == "commit":
+                raise KeyboardInterrupt
+            return real_git(*args, **kwargs)
+
+        with patch("idle_intelligence.gitops.git", side_effect=interrupt_commit):
+            with self.assertRaises(KeyboardInterrupt):
+                snapshot(self.store, changed)
+        history = self.home / "history"
+        self.assertEqual((history / "task-0001.md").read_text(encoding="utf-8"), changed["task-0001.md"])
+        snapshot(self.store, changed)
+        self.assertEqual(git(history, "status", "--porcelain", "--untracked-files=all"), "")
+
+    def test_snapshot_recovers_when_commit_completed_before_interruption(self):
+        original = self.snapshot_pair()
+        snapshot(self.store, original)
+        previous = git(self.home / "history", "rev-parse", "HEAD").strip()
+        self.engine.note(1, "owner", "changed")
+        changed = documents(self.store, self.store.tasks())
+        real_git = git
+
+        def interrupt_after_commit(*args, **kwargs):
+            result = real_git(*args, **kwargs)
+            if len(args) > 1 and args[1] == "commit":
+                raise KeyboardInterrupt
+            return result
+
+        with patch("idle_intelligence.gitops.git", side_effect=interrupt_after_commit):
+            with self.assertRaises(KeyboardInterrupt):
+                snapshot(self.store, changed)
+        history = self.home / "history"
+        committed = git(history, "rev-parse", "HEAD").strip()
+        self.assertNotEqual(committed, previous)
+        self.assertEqual((history / "task-0001.md").read_text(encoding="utf-8"), changed["task-0001.md"])
+        self.assertEqual(snapshot(self.store, changed), committed[:7])
+        self.assertEqual(git(history, "status", "--porcelain", "--untracked-files=all"), "")
+
+    def test_snapshot_recovers_when_index_publish_and_reset_fail(self):
+        original = self.snapshot_pair()
+        snapshot(self.store, original)
+        self.engine.note(1, "owner", "changed")
+        changed = documents(self.store, self.store.tasks())
+        real_git = git
+        real_replace = os.replace
+
+        def fail_index_replace(source, destination):
+            if str(destination).endswith(".git\\index") or str(destination).endswith(".git/index"):
+                raise PermissionError("index locked")
+            return real_replace(source, destination)
+
+        def fail_reset(*args, **kwargs):
+            if len(args) > 1 and args[1] == "reset":
+                raise PermissionError("index locked")
+            return real_git(*args, **kwargs)
+
+        with (
+            patch("idle_intelligence.gitops.os.replace", side_effect=fail_index_replace),
+            patch("idle_intelligence.gitops.git", side_effect=fail_reset),
+        ):
+            with self.assertRaises(PermissionError):
+                snapshot(self.store, changed)
+        history = self.home / "history"
+        self.assertIn("changed", (history / "task-0001.md").read_text(encoding="utf-8"))
+        snapshot(self.store, changed)
+        self.assertEqual(git(history, "status", "--porcelain", "--untracked-files=all"), "")
+
+    def test_snapshot_does_not_overwrite_user_edit_during_failed_run(self):
+        original = self.snapshot_pair()
+        snapshot(self.store, original)
+        self.engine.note(1, "owner", "changed")
+        changed = documents(self.store, self.store.tasks())
+        real_git = git
+
+        def edit_then_fail(*args, **kwargs):
+            if len(args) > 1 and args[1] == "add":
+                (self.home / "history" / "task-0002.md").write_text("USER EDIT", encoding="utf-8")
+                raise OSError("add failed")
+            return real_git(*args, **kwargs)
+
+        with patch("idle_intelligence.gitops.git", side_effect=edit_then_fail):
+            with self.assertRaisesRegex(OSError, "add failed"):
+                snapshot(self.store, changed)
+        with self.assertRaisesRegex(ValueError, "不一致"):
+            snapshot(self.store, changed)
+        self.assertEqual((self.home / "history" / "task-0002.md").read_text(encoding="utf-8"), "USER EDIT")
+
+    def test_snapshot_rejects_ignored_report_user_edit(self):
+        self.new()
+        snapshot(self.store, documents(self.store, self.store.tasks()))
+        history = self.home / "history"
+        (history / ".gitignore").write_text("task-0002.md\n", encoding="utf-8")
+        git(history, "add", "--", ".gitignore")
+        git(history, "commit", "-qm", "Ignore task report")
+        head = git(history, "rev-parse", "HEAD").strip()
+        raw = self.sample()
+        raw["title"] = "Task 2"
+        self.new(raw)
+        report = history / "task-0002.md"
+        report.write_text("USER EDIT", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "人工修改"):
+            snapshot(self.store, documents(self.store, self.store.tasks()))
+        self.assertEqual(report.read_text(encoding="utf-8"), "USER EDIT")
+        self.assertEqual(git(history, "rev-parse", "HEAD").strip(), head)
+
+    def test_snapshot_rejects_user_staged_report_change(self):
+        docs = self.snapshot_pair()
+        snapshot(self.store, docs)
+        history = self.home / "history"
+        report = history / "task-0001.md"
+        report.write_text("USER STAGED", encoding="utf-8")
+        git(history, "add", "--", "task-0001.md")
+        report.write_text(docs["task-0001.md"], encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "暂存"):
+            snapshot(self.store, docs)
+        self.assertEqual(git(history, "show", ":task-0001.md"), "USER STAGED")
+
+    def test_snapshot_rechecks_report_bytes_before_replacement(self):
+        original = self.snapshot_pair()
+        snapshot(self.store, original)
+        self.engine.note(1, "owner", "changed")
+        changed = documents(self.store, self.store.tasks())
+        real_allow = gitops.allow_matching_recovery
+
+        def allow_then_edit(*args, **kwargs):
+            result = real_allow(*args, **kwargs)
+            (self.home / "history" / "task-0002.md").write_text("USER EDIT AFTER CHECK", encoding="utf-8")
+            return result
+
+        with patch("idle_intelligence.gitops.allow_matching_recovery", side_effect=allow_then_edit):
+            with self.assertRaisesRegex(ValueError, "人工修改"):
+                snapshot(self.store, changed)
+        self.assertEqual(
+            (self.home / "history" / "task-0002.md").read_text(encoding="utf-8"),
+            "USER EDIT AFTER CHECK",
+        )
+
+    def test_snapshot_preserves_user_deletion_after_recovery_check(self):
+        original = self.snapshot_pair()
+        snapshot(self.store, original)
+        head = git(self.home / "history", "rev-parse", "HEAD").strip()
+        self.engine.note(1, "owner", "changed")
+        changed = documents(self.store, self.store.tasks())
+        real_allow = gitops.allow_matching_recovery
+
+        def allow_then_delete(*args, **kwargs):
+            result = real_allow(*args, **kwargs)
+            (self.home / "history" / "task-0002.md").unlink()
+            return result
+
+        with patch("idle_intelligence.gitops.allow_matching_recovery", side_effect=allow_then_delete):
+            with self.assertRaisesRegex(ValueError, "删除"):
+                snapshot(self.store, changed)
+        self.assertFalse((self.home / "history" / "task-0002.md").exists())
+        self.assertEqual(git(self.home / "history", "rev-parse", "HEAD").strip(), head)
+
+    def test_snapshot_cleans_hard_interrupted_round_staging(self):
+        docs = self.snapshot_pair()
+        snapshot(self.store, docs)
+        staging = self.home / "history" / ".git" / "idle-round-staging"
+        stale = staging / ".2026-01-01-stale" / "readme.md"
+        stale.parent.mkdir(parents=True)
+        stale.write_text("partial", encoding="utf-8")
+        snapshot(self.store, docs)
+        self.assertFalse(staging.exists())
+        self.assertEqual(git(self.home / "history", "status", "--porcelain", "--untracked-files=all"), "")
+
+    def test_snapshot_cleans_stale_temporary_files(self):
+        docs = self.snapshot_pair()
+        snapshot(self.store, docs)
+        history = self.home / "history"
+        (history / ".idle-report-stale").write_text("partial", encoding="utf-8")
+        (history / ".idle-index-stale").write_text("partial", encoding="utf-8")
+        snapshot(self.store, docs)
+        self.assertFalse((history / ".idle-report-stale").exists())
+        self.assertFalse((history / ".idle-index-stale").exists())
+        self.assertEqual(git(history, "status", "--porcelain", "--untracked-files=all"), "")
+
+    def test_snapshot_verifies_staged_document_bytes(self):
+        docs = self.snapshot_pair()
+        real_git = git
+
+        def filter_blob(*args, **kwargs):
+            if len(args) > 3 and args[1:3] == ("cat-file", "blob") and args[3] == ":task-0001.md":
+                return "FILTERED"
+            return real_git(*args, **kwargs)
+
+        with patch("idle_intelligence.gitops.git", side_effect=filter_blob):
+            with self.assertRaisesRegex(ValueError, "材料不一致"):
+                snapshot(self.store, docs)
+
+    def test_snapshot_rejects_git_filter_configuration(self):
+        docs = self.snapshot_pair()
+        snapshot(self.store, docs)
+        history = self.home / "history"
+        head = git(history, "rev-parse", "HEAD").strip()
+        git(history, "config", "filter.prefix.clean", "cat")
+        self.engine.note(1, "owner", "changed")
+        with self.assertRaisesRegex(ValueError, "过滤器"):
+            snapshot(self.store, documents(self.store, self.store.tasks()))
+        self.assertEqual(git(history, "rev-parse", "HEAD").strip(), head)
+        self.assertEqual((history / "task-0001.md").read_text(encoding="utf-8"), docs["task-0001.md"])
 
     def test_policy_fail_closed(self):
         text = (ROOT / "config/policy.toml").read_text(encoding="utf-8")
@@ -198,6 +530,11 @@ class Integration(Case):
             ("parallelism = 1", "parallelism = 2"),
             ('"owner"', '"neon"'),
             ("batch = 4", "batch = true"),
+            (
+                'enabled = ["bounty", "opensource", "research", "insight"]',
+                'enabled = ["bounty", "bounty"]',
+            ),
+            ('identities = ["codex", "owner"]', 'identities = ["Codex", "codex"]'),
         ):
             path.write_text(text.replace(before, after), encoding="utf-8")
             with self.assertRaises(ValueError):

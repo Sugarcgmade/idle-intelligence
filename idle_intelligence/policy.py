@@ -67,8 +67,11 @@ class Policy:
             require(
                 isinstance(group, list) and all(isinstance(i, str) for i in group), "角色和方向需使用文本列表"
             )
+            require(len(group) == len(set(group)), "角色和方向列表不能重复")
         leaders = tuple(map(actor, lead["identities"]))
         workers = tuple(map(actor, roles["workers"]))
+        require(len(leaders) == len(set(leaders)), "PI 署名不能重复")
+        require(len(workers) == len(set(workers)), "交接角色不能重复")
         require(
             leaders and not set(leaders).intersection((*workers, "python", "system")),
             "PI 必须独立于执行模型和系统",

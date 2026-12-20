@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from idle_intelligence.cli import dispatch, main
 from idle_intelligence.discovery import candidates
+from idle_intelligence.engine import Engine
 from idle_intelligence.gitops import git, snapshot
 from idle_intelligence.inputs import parse
 from idle_intelligence.metrics import metrics
@@ -15,11 +16,32 @@ from idle_intelligence.policy import ROOT, digest
 from idle_intelligence.reports import dashboard, documents, export
 from idle_intelligence.rounds import archive_round, latest_round, read_round, round_key
 from idle_intelligence.scheduler import run
+from idle_intelligence.store import Store
 from tests.support import Case
 from tracks import bounty, insight, research
 
 
 class RealRound(Case):
+    def test_export_uses_one_database_snapshot(self):
+        uid = self.new()
+        self.store.db.execute("PRAGMA journal_mode=WAL")
+        before = self.store.get(uid)
+        real_tasks = Store.tasks
+        with Store(self.home) as writer:
+            engine = Engine(writer, self.policy)
+
+            def tasks_then_note(store):
+                tasks = real_tasks(store)
+                engine.note(uid, "owner", "new-note")
+                return tasks
+
+            with patch.object(Store, "tasks", tasks_then_note):
+                path = export(self.store, self.policy)
+        document = (path.parent / "task-0001.md").read_text(encoding="utf-8")
+        self.assertIn(f"版本 {before['rev']}", document)
+        self.assertNotIn("new-note", document)
+        self.assertEqual(self.store.events(uid)[-1]["note"], "new-note")
+
     def test_unknown_usage_does_not_become_zero_or_raise_unit_yield(self):
         a = self.delivered()
         b = self.delivered(self.sample("insight"))

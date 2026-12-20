@@ -83,7 +83,16 @@ def archive_round(history, home, name, max_bytes):
         require(not changes, f"该轮次已归档，以下材料有变化，请另建轮次 {'、'.join(changes)}")
     else:
         parent.mkdir(parents=True, exist_ok=True)
-        staging = Path(tempfile.mkdtemp(dir=parent, prefix=f".{name}-"))
+        staging_root = (
+            history / ".git" / "idle-round-staging"
+            if (history / ".git").is_dir()
+            else history / ".round-staging"
+        )
+        if os.path.lexists(staging_root):
+            require(plain(staging_root, directory=True), "轮次临时目录异常")
+        else:
+            staging_root.mkdir(parents=True)
+        staging = Path(tempfile.mkdtemp(dir=staging_root, prefix=f".{name}-"))
         try:
             for filename, content in data.items():
                 with (staging / filename).open("xb") as stream:

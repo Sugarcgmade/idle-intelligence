@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
-from tracks.fields import keys, require, string
+from tracks.fields import keys, require, string, text as raw_text
 
 from .engine import at
 from .inputs import unique_keys
@@ -57,7 +57,7 @@ def parse_answer(text, stage):
         require(result["verdict"] in ("pass", "fail"), "审查结论不明确")
         return result["verdict"] == "pass", string(result["note"], "review", 6000)
     keys(result, ("summary", "body"))
-    return string(result["summary"], "summary", 300), string(result["body"], "body", 12000)
+    return string(result["summary"], "summary", 300), raw_text(result["body"], "body", 12000)
 
 
 def model_request(opened):
@@ -151,7 +151,7 @@ async def call_step5(message, timeout):
             return await asyncio.wait_for(exchange(process, folder, message), timeout)
         except TimeoutError as exc:
             raise ValueError("模型交接超时，原任务留队") from exc
-        except (KeyError, TypeError, AttributeError, json.JSONDecodeError) as exc:
+        except (KeyError, TypeError, AttributeError, RecursionError, json.JSONDecodeError) as exc:
             raise ValueError("dsh 会话格式有变化，请改用手动交接") from exc
         finally:
             process.stdin.close()

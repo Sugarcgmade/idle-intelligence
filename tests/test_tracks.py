@@ -128,6 +128,43 @@ class Tracks(Case):
             result = opensource.work(data)
         self.assertEqual(len(result["findings"]), 1)
 
+    def test_link_parser_respects_escapes_and_html_comments(self):
+        text = (
+            "literal \\[not a link](gone.md)\n"
+            "<!-- [not a link](gone.md) -->\n"
+            "\\![real link](gone.md)\n"
+        )
+        data = {"files": ["README.md", "docs/gone.md"], "documents": {"README.md": text}}
+        result = opensource.work(data)
+        self.assertEqual(result["checked"], 1)
+        self.assertEqual(result["findings"], [["README.md", 3, "gone.md", "docs/gone.md"]])
+        self.assertTrue(opensource.check(data, result)[0])
+        _, _, corrected = opensource.inspect(data, data["documents"])
+        self.assertEqual(
+            corrected["README.md"],
+            text.replace("![real link](gone.md)", "![real link](docs/gone.md)"),
+        )
+
+    def test_link_parser_does_not_start_comments_inside_code(self):
+        text = "`<!--`\n[real](gone.md)\n    <!--\n[also real](gone.md)\n"
+        data = {"files": ["README.md", "docs/gone.md"], "documents": {"README.md": text}}
+        result = opensource.work(data)
+        self.assertEqual(result["checked"], 2)
+        self.assertEqual([item[1] for item in result["findings"]], [2, 4])
+
+    def test_link_parser_handles_fence_and_comment_boundaries(self):
+        cases = [
+            ("``` <!--\n[inside](gone.md)\n```\n[real](gone.md)\n", [4]),
+            ("<!-- comment --> ```\n[real](gone.md)\n```\n", [2]),
+            ("\\<!--\n[real](gone.md)\n", [2]),
+            ("\\\\<!--\n[inside](gone.md)\n-->\n[real](gone.md)\n", [4]),
+        ]
+        for text, expected_lines in cases:
+            with self.subTest(text=text):
+                data = {"files": ["README.md", "docs/gone.md"], "documents": {"README.md": text}}
+                result = opensource.work(data)
+                self.assertEqual([item[1] for item in result["findings"]], expected_lines)
+
     def test_bad_paths_and_extra_fields(self):
         for bad in ("../x", "a/../x", "/x", "C:/x", "x\nheader"):
             raw = self.sample("opensource")

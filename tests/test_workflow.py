@@ -1,5 +1,6 @@
 import sqlite3
 from dataclasses import replace
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 from idle_intelligence.engine import Engine
@@ -144,6 +145,36 @@ class Workflow(Case):
         self.assertEqual(m["研究复核成功 / 已反馈"], "0/1")
         self.assertEqual((m["高估案例"], m["知识复用"]), (1, 1))
 
+    def test_efficiency_excludes_effort_from_non_delivered_tasks(self):
+        delivered = self.delivered()
+        closed = self.new(self.sample("insight"))
+        active = self.new({"track": "bounty", "title": "still active"})
+        self.engine.decide(closed, "codex", "stop", "not viable")
+        self.engine.feedback(delivered, "delivered-time", "minutes", 30, "observed")
+        self.engine.feedback(closed, "closed-time", "minutes", 90, "observed")
+        self.engine.feedback(active, "active-time", "minutes", 120, "observed")
+        self.assertEqual(metrics(self.store.tasks(), self.store.receipts())["交付 / 人时"], "2")
+
+    def test_artifacts_enforce_byte_limits_and_preserve_whitespace(self):
+        self.engine.policy = replace(self.policy, limits=dict(self.policy.limits, max_input_kb=1))
+        uid = self.ready({"track": "research", "title": "manual artifact"})
+        run(self.engine)
+        body = "  indented code\n\n"
+        self.assertEqual(self.engine.submit(uid, "step-5", "summary", body)["result"]["body"], body)
+        with self.assertRaisesRegex(ValueError, "超出"):
+            self.engine.verify(uid, "verifier", True, "中" * 1024)
+
+        ascii_uid = self.ready({"track": "research", "title": "ascii boundary"})
+        run(self.engine)
+        self.assertEqual(
+            self.engine.submit(ascii_uid, "step-5", "summary", "a" * 1024)["result"]["body"],
+            "a" * 1024,
+        )
+        chinese_uid = self.ready({"track": "research", "title": "Chinese boundary"})
+        run(self.engine)
+        with self.assertRaisesRegex(ValueError, "超出"):
+            self.engine.submit(chinese_uid, "step-5", "summary", "中" * 1024)
+
     def test_concurrent_revision_rollback_includes_receipt(self):
         uid = self.delivered()
         stale = self.store.get(uid)
@@ -164,10 +195,34 @@ class Workflow(Case):
             db.execute("SELECT revision FROM task").fetchone()[0], self.store.get(uid)["rev"] - 1
         )
 
+    def test_backup_names_do_not_collide_at_the_same_timestamp(self):
+        fixed = datetime(2020, 1, 1, tzinfo=UTC)
+        with patch("idle_intelligence.store.datetime") as clock:
+            clock.now.return_value = fixed
+            first = self.store.backup()
+            second = self.store.backup()
+        self.assertNotEqual(first, second)
+        self.assertTrue(first.is_file())
+        self.assertTrue(second.is_file())
+
     def test_failed_backup_leaves_no_partial_file(self):
         with patch("idle_intelligence.store.sqlite3.connect", side_effect=OSError("disk full")):
             with self.assertRaisesRegex(OSError, "disk full"):
                 self.store.backup()
+        self.assertEqual(list((self.home / "backups").iterdir()), [])
+
+    def test_backup_does_not_publish_final_name_before_validation(self):
+        observed = []
+
+        def fail_connect(path):
+            observed.extend((self.home / "backups").iterdir())
+            raise OSError("disk full")
+
+        with patch("idle_intelligence.store.sqlite3.connect", side_effect=fail_connect):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.store.backup()
+        self.assertTrue(observed)
+        self.assertFalse(any(path.name.startswith("state-") for path in observed))
         self.assertEqual(list((self.home / "backups").iterdir()), [])
 
     def test_interrupted_backup_leaves_no_partial_file(self):

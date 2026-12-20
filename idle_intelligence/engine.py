@@ -1,7 +1,7 @@
 """Workflow transitions. Identity is an auditable local declaration, not authentication."""
 
 from tracks import MODULES
-from tracks.fields import integer, require, string
+from tracks.fields import integer, require, string, text
 
 from .inputs import normalize
 from .policy import actor, digest
@@ -123,7 +123,7 @@ class Engine:
         by = self._independent(by)
         result = {
             "summary": string(summary, "结论", 300),
-            "body": string(body, "产物", self.policy.max_bytes),
+            "body": text(body, "产物", self.policy.max_bytes, byte_limit=self.policy.max_bytes),
         }
         return self._submit(task, by, result)
 
@@ -146,8 +146,11 @@ class Engine:
         at(task, "checking")
         require(task["data"] is None, "此任务需运行 run 做自动复核")
         by = self._independent(by, task["executor"])
-        evidence = string(evidence, "复核记录", self.policy.max_bytes)
-        require(evidence != task["result"]["body"], "请提供独立复核记录，不能直接复制产物")
+        evidence = text(evidence, "复核记录", self.policy.max_bytes, byte_limit=self.policy.max_bytes)
+        require(
+            evidence.split() != task["result"]["body"].split(),
+            "请提供独立复核记录，不能直接复制产物",
+        )
         return self._verify(task, by, ok, evidence)
 
     def _verify(self, task, by, ok, evidence):

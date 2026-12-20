@@ -9,14 +9,25 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def string(value, name, limit=2000):
+def _text(value, name, limit):
     require(isinstance(value, str) and 0 < len(value.strip()) <= limit, f"{name} 需填写 1–{limit} 个字符")
     require(
         all(unicodedata.category(c) != "Cc" or c in "\t\n\r" for c in value),
         f"{name} 含控制字符",
     )
     value.encode("utf-8")
-    return value.strip()
+    return value
+
+
+def string(value, name, limit=2000):
+    return _text(value, name, limit).strip()
+
+
+def text(value, name, limit=2000, *, byte_limit=None):
+    value = _text(value, name, limit)
+    if byte_limit is not None:
+        require(len(value.encode("utf-8")) <= byte_limit, f"{name} 超出 {byte_limit} 字节")
+    return value
 
 
 def number(value, name, low=0, high=1_000_000_000):

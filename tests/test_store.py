@@ -151,3 +151,14 @@ class StoreSafety(Case):
         (target / "state.sqlite3").unlink()
         with Store(source) as reopened:
             self.assertEqual(len(reopened.tasks()), 1)
+
+    def test_read_snapshot_isolates_concurrent_writer(self):
+        uid = self.new()
+        self.store.db.execute("PRAGMA journal_mode=WAL")
+        with Store(self.home) as writer:
+            engine = Engine(writer, self.policy)
+            with self.store.read_snapshot():
+                before = self.store.get(uid)
+                engine.note(uid, "owner", "concurrent")
+                self.assertEqual(self.store.get(uid), before)
+            self.assertGreater(self.store.get(uid)["rev"], before["rev"])
