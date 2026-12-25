@@ -1,11 +1,14 @@
 import os
 import sqlite3
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import UTC, datetime
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
+from idle_intelligence.cli import batch
 from idle_intelligence.engine import Engine
 from idle_intelligence.metrics import coverage, metrics
 from idle_intelligence.reports import highlighted
@@ -15,6 +18,17 @@ from tests.support import Case
 
 
 class Workflow(Case):
+    def test_batch_controlled_stop_returns_zero_and_errors_return_one(self):
+        report = dict(added=[], processed=[], deferred=[], errors=[], stop="时间已用完", stop_kind="controlled")
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            self.assertEqual(batch(report), 0)
+            report["errors"] = ["bad input"]
+            self.assertEqual(batch(report), 1)
+        report = dict(added=[], processed=[], deferred=[], errors=[],
+                      stop="工作区容量检查失败", stop_kind="error")
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            self.assertEqual(batch(report), 1)
+
     def test_pi_only(self):
         uid = self.new()
         for key in ("step-5", "neon", "helium", "other", "python"):
@@ -365,9 +379,13 @@ class Workflow(Case):
     def test_no_work_on_low_disk_or_timeout(self):
         self.ready()
         with patch("idle_intelligence.scheduler.headroom", return_value="low disk"):
-            self.assertEqual(run(self.engine)["stop"], "low disk")
+            report = run(self.engine)
+            self.assertEqual(report["stop"], "low disk")
+            self.assertEqual(report["stop_kind"], "error")
         with patch("idle_intelligence.scheduler.time.monotonic", side_effect=[0, 1900]):
-            self.assertIn("时间", run(self.engine)["stop"])
+            report = run(self.engine)
+            self.assertIn("时间", report["stop"])
+            self.assertEqual(report["stop_kind"], "controlled")
         self.assertEqual(self.store.tasks()[0]["stage"], "ready")
 
     def test_timeout_is_detected_after_slow_headroom(self):

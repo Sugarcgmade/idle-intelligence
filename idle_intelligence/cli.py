@@ -105,7 +105,8 @@ def parser():
     c.add_argument("--minutes", type=int, help="本轮预计人工分钟上限")
     c.add_argument("--seconds", type=int, help="收紧本批次秒数，阶段之间检查")
     c.add_argument("--until-task", type=task_id, help="本批次处理指定任务后停止")
-    c.add_argument("--until-deliveries", type=int, help="本批次观察到指定数量的新交付后停止")
+    c.add_argument("--until-deliveries", type=int,
+                   help="仅供并发观察外部交付；普通单进程 run 不会产生交付，不会触发此条件")
     c = command("next", "按优先级查看下一步")
     c.add_argument("--explain", action="store_true", help="显示排序分数、预算和停滞原因")
     command("board", "重建本地阅读页面，保留任务状态", open_page=True)
@@ -327,7 +328,7 @@ def batch(result):
         print(result["target_stop"])
     for error in result["errors"]:
         print(printable(error), file=sys.stderr)
-    return int(bool(result["stop"] or result["errors"]))
+    return int(bool(result["errors"]) or result.get("stop_kind") == "error")
 
 
 def history_diagnostics(history):

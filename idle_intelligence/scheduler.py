@@ -145,7 +145,7 @@ def run(engine, limit=None, tokens=None, minutes=None, *, seconds=None, until_ta
         integer(until_deliveries, "交付数", 1, 100)
         start_deliveries = store.delivery_count()
     end = time.monotonic() + seconds
-    report = {"added": [], "processed": [], "deferred": [], "errors": [], "stop": ""}
+    report = {"added": [], "processed": [], "deferred": [], "errors": [], "stop": "", "stop_kind": None}
 
     def goal_reached():
         if until_task is not None and until_task in report["processed"]:
@@ -159,12 +159,15 @@ def run(engine, limit=None, tokens=None, minutes=None, *, seconds=None, until_ta
             return True
         if time.monotonic() >= end:
             report["stop"] = "本轮时间已用完，下次 run 继续"
+            report["stop_kind"] = "controlled"
         else:
             reason = headroom(store.home, limits)
             if time.monotonic() >= end:
                 report["stop"] = "本轮时间已用完，下次 run 继续"
+                report["stop_kind"] = "controlled"
             else:
                 report["stop"] = reason or ""
+                report["stop_kind"] = "error" if reason else None
         return bool(report["stop"])
 
     with exclusive(store.home):
@@ -180,6 +183,7 @@ def run(engine, limit=None, tokens=None, minutes=None, *, seconds=None, until_ta
                 continue
             if time.monotonic() >= end:
                 report["stop"] = "达到时间上限，下次 run 继续"
+                report["stop_kind"] = "controlled"
                 return report
             if goal_reached():
                 return report
@@ -195,6 +199,7 @@ def run(engine, limit=None, tokens=None, minutes=None, *, seconds=None, until_ta
                 report["errors"].append(f"{path.name} · {exc}")
         if time.monotonic() >= end:
             report["stop"] = "达到时间上限，下次 run 继续"
+            report["stop_kind"] = "controlled"
             return report
         for task in ranked(store.tasks(), policy):
             if len(report["processed"]) >= cap:
@@ -233,4 +238,5 @@ def run(engine, limit=None, tokens=None, minutes=None, *, seconds=None, until_ta
                 break
     if time.monotonic() >= end and not report["stop"]:
         report["stop"] = "本轮时间已用完，下次 run 继续"
+        report["stop_kind"] = "controlled"
     return report
