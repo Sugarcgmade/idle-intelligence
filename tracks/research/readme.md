@@ -22,14 +22,16 @@ python idle.py decide 1 deliver --by codex --note "终审依据" --value 4
 | 立项文件 | 字段与作用 |
 | --- | --- |
 | 方向与风险 | `direction` 选 `deepen`、`new-route`、`cross-field`、`free`。`risk` 独立选 `steady`、`original`、`high`、`unknown`。 |
-| 问题与来源 | `origin`、`contribution` 判断科学来源与贡献。理论驱动写 `derivation`，现象驱动写 `observation` 与 `competing`。写清预期认知变化 `change`、假设、基线、证伪和预算。 |
-| 主线范围与前提 | `deepen`、`new-route` 要求 `scope` 中的 `single_frame`、`optical`、`position_and_separation`、`unknown_noise` 均为 true，承诺单帧、光学、定位与分离、噪声分布未指定。主线 `premises` 只可记录 `local-sparse` 和 `structured-background`。跨领域和自由探索按实际问题记录前提。 |
-| 查重 | 三个领域各至少一条检索过程。`status` 可为 `verified`、`no-match` 或 `unchecked`，`gap_state` 可记 `open`、`pending` 或 `answered`。已知充分答案时停止立项，待查结论不声明创新。 |
+| 问题与来源 | `origin`、`contribution` 判断科学来源与贡献。`new-finding`、`new-method`、`new-theory` 必须同时把 `claims_novelty` 设为 true，并完成原文核查。理论驱动写 `derivation`，现象驱动写 `observation` 与 `competing`。写清预期认知变化 `change`、假设、基线、证伪和预算。 |
+| 主线范围与前提 | `deepen`、`new-route` 要求 `scope` 中的 `single_frame`、`optical`、`position_and_separation`、`unknown_noise` 均为 true，承诺单帧、光学、定位与分离、噪声分布未指定。主线 `premises` 只可记录 `local-sparse` 和 `structured-background`。`premises` 总数最多 12 条；跨领域和自由探索按实际问题记录前提。 |
+| 查重 | 三个领域各至少一条检索过程，`records` 总数 3–60 条。`status` 可为 `verified`、`no-match` 或 `unchecked`，`gap_state` 可记 `open`、`pending` 或 `answered`。已知充分答案时停止立项，待查结论不声明创新。 |
 | 评分 | 分别填各维得分与理由。自由探索省略 `relevance`，其余满分 85 换算成百分制。`pi_override` 记额外取舍依据。 |
-| 深度学习例外 | 仅 `free` 可填 `exception`，记录顶刊或顶会证据、与主业高度相关的证据、正式发表原文和发布日期。正式发表到检索日最多一周年。 |
+| 深度学习例外 | 仅 `free` 可填 `exception`，记录顶刊或顶会证据、与主业高度相关的证据、正式发表原文和发布日期。正式发表到检索日最多一周年，且至少关联一条 `verified`、非预印本、`source` 与 `publication_source` 一致的文献记录。 |
 | 延续课题 | 新课题可给 `tier`。延续现有课题填根任务编号 `topic`，并以 `basis` 说明新依据。 |
 
-分层验证通过后才能向用户交付。`layers` 填对应证据。L1 逻辑自检、L2 主动证伪、L3 独立模型审查是基础。再填 `l3_reviewer` 与实际 `review` 的通过署名对应，`l3_model` 写实际审查模型。实验须 L4 对照与消融，创新声明须 L5 原文核查，重要数学命题提供 L6 或 `skipped.L6` 说明。`kind` 为 `internal` 或 `conjecture` 的稿件可用 `show` 阅读，不能通过 `decide deliver` 进入成果区。`stats --allocation` 只使用实际登记的人工分钟和 Token。
+分层验证通过后才能向用户交付。`layers` 填对应证据。L1 逻辑自检、L2 主动证伪、L3 独立模型审查是基础。再填 `l3_reviewer` 与实际 `review` 的通过署名对应，`l3_model` 写实际审查模型。实验须 L4 对照与消融，创新声明须 L5 原文核查，重要数学命题提供 L6 或 `skipped.L6` 说明。覆盖已有证据时必须在 JSON 中填写 `revision_reason`，旧证据保留在事件记录中；首次登记不填该字段。`kind` 为 `internal` 或 `conjecture` 的稿件可用 `show` 阅读，不能通过 `decide deliver` 进入成果区。`stats --allocation` 只使用实际登记的人工分钟和 Token。
+
+策略中的当前 PI 若曾是本任务的执行者、验证者或审查者，不得登记分层证据或签署终审；角色历史不会因 PI 名单变化而失效。
 
 ## 课题止损与知识地图
 
@@ -46,7 +48,7 @@ python idle.py research brief --period week
 
 `research round` 通过 `--gain` 记录新增认识，或 `--no-gain` 记录无增量，给出障碍、下一步和恢复条件。可多次加 `--task`。连续三轮无增量后暂停整个课题，必须有新理论、证据或路径才可重启。`pause` 和 `resume` 只改变单项任务；`research pause` 和 `research restart` 改变课题。同一任务最多挽救一次。`research close` 可归档已有答案或已证不可行的路线。每条修改进入任务事件，可按稳定编号回看。
 
-知识类型为 `question`、`method`、`failure`、`result`。关联类型为 `source`、`supports`、`refutes`、`revises`、`follow-up`。已交付稿件才可加入成果类。周报最多三项，月报保留本期主要成果、相关课题和下一步。按本地完整自然周或月过滤交付日期，空期不输出聊天简报。在看板可随时浏览历史状态和完整证据。
+知识类型为 `question`、`method`、`failure`、`result`。关联类型为 `source`、`supports`、`refutes`、`revises`、`follow-up`。已交付稿件才可加入成果类。周报最多三项，月报最多六项，保留本期主要成果、相关课题和下一步。按本地完整自然周或月过滤交付日期，空期不输出聊天简报。在看板可随时浏览历史状态和完整证据。
 
 ## 配对研究
 

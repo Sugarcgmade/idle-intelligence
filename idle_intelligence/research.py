@@ -1,5 +1,7 @@
 """PI admissions, topic checkpoints, and evidence on versioned research tasks."""
 
+import re
+import unicodedata
 from datetime import date
 
 from tracks.fields import integer, keys, number, require, string
@@ -112,6 +114,10 @@ def assessment(data):
         claims_novelty=flag(data["claims_novelty"], "claims_novelty"),
         important_math=flag(data["important_math"], "important_math"),
     )
+    require(
+        result["contribution"] not in ("new-finding", "new-method", "new-theory") or result["claims_novelty"],
+        "新发现、新方法或新理论贡献必须同时声明创新并完成原文核查",
+    )
     if result["claims_novelty"]:
         records = result["literature"]["records"]
         require(
@@ -170,6 +176,14 @@ def assessment(data):
         require(earliest <= published <= searched, "深度学习例外要求正式发表不超过检索日前一年")
         result["exception"] = dict(fields(exception, "relevance_evidence", "venue_evidence", "publication_source"),
                                    published_at=published.isoformat())
+        require(
+            any(
+                row["status"] == "verified" and not row["preprint"]
+                and row["source"] == result["exception"]["publication_source"]
+                for row in result["literature"]["records"]
+            ),
+            "深度学习例外须关联一条已核实、非预印本且来源一致的正式发表记录",
+        )
     else:
         require("exception" not in data, "只有深度学习例外需要 exception")
     if "experiment" in data:
@@ -189,7 +203,7 @@ def assessment(data):
 
 
 def validation(data, task):
-    keys(data, ("kind", "certainty", "layers", "reading"), ("skipped", "l3_reviewer", "l3_model"))
+    keys(data, ("kind", "certainty", "layers", "reading"), ("skipped", "l3_reviewer", "l3_model", "revision_reason"))
     kind = choice(data["kind"], "kind", FINDINGS)
     certainty = choice(data["certainty"], "certainty", CERTAINTY)
     require((kind == "conjecture") == (certainty == "conjecture"), "猜想的成果类型及证据状态须一致")
@@ -222,6 +236,13 @@ def validation(data, task):
         record.update(l3_reviewer=reviewer, l3_model=string(data.get("l3_model"), "实际独立审查模型", 128))
     else:
         require(not {"l3_reviewer", "l3_model"} & data.keys(), "未登记 L3 时无需填写模型或独立审查署名")
+    prior = task.get("research_evidence")
+    if prior == record:
+        return record
+    if prior is not None:
+        record["revision_reason"] = string(data.get("revision_reason"), "证据修正理由", 6000)
+    else:
+        require("revision_reason" not in data, "首次登记证据无需填写修正理由")
     return record
 
 
@@ -234,6 +255,20 @@ class Research:
         task = self.store.get(uid)
         require(task["track"] == "research", "此操作只适用于科研任务")
         return task
+
+    def pi(self, task, by):
+        by = self.policy.leader(by)
+        roles = {task.get("executor"), (task.get("proof") or {}).get("by"),
+                 (task.get("review") or {}).get("by")}
+        roles.update(
+            event["actor"] for event in self.store.events(task["id"])
+            if event["action"] in ("submitted", "verified", "failed", "approved", "rejected")
+        )
+        require(
+            by not in {role.casefold() for role in roles if isinstance(role, str)},
+            "PI 不得签署自己参与执行、验证或审查的任务",
+        )
+        return by
 
     def root(self, uid):
         task = self.task(uid)
@@ -267,18 +302,18 @@ class Research:
         return dependency
 
     def assess_existing(self, uid, by, data):
-        by = self.policy.leader(by)
         task = self.task(uid)
         require(task["stage"] == "ready" and not task["rescues"], "只可为尚未首次执行的旧立项补录，已执行的记录留档")
+        by = self.pi(task, by)
         dependency = self.bind(task, data)
         return self.store.update(task, by, "research-assessed", "补录科研立项依据", task["research"], dependency=dependency)
 
     def evidence(self, uid, by, data):
-        by = self.policy.leader(by)
         task = self.task(uid)
         require(task.get("research") and task["result"], "请先完成科研立项与产物登记")
         require(task["stage"] not in ("delivered", "closed"), "已归档的产物证据不能改写")
         require(not task["paused"], "任务已暂停，请先 resume")
+        by = self.pi(task, by)
         dependency = self.active(task)
         record = validation(data, task)
         require(task.get("research_evidence") != record, "已登记同一份分层证据")
@@ -329,7 +364,16 @@ class Research:
         elif operation == "restart":
             require(state["status"] == "paused", "只有暂停的课题可以重启")
             basis = choice(option, "basis", ("theory", "evidence", "path"))
-            require(all(event["note"] != reason for event in self.store.events(uid) if event["action"] == "research-restart"),
+            normalized = re.sub(
+                r"[\W_]+", " ", unicodedata.normalize("NFKC", reason).casefold(), flags=re.UNICODE
+            ).strip()
+            prior = {
+                re.sub(
+                    r"[\W_]+", " ", unicodedata.normalize("NFKC", event["note"]).casefold(), flags=re.UNICODE
+                ).strip()
+                for event in self.store.events(uid) if event["action"] == "research-restart"
+            }
+            require(normalized not in prior,
                     "这项依据已用于重启，请提供新的理论、证据或路径")
             state.pop("reason", None)
             state.update(status="active", dry_rounds=0, restart_basis=basis, restart_note=reason)

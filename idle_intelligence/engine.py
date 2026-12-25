@@ -206,8 +206,8 @@ class Engine:
                                  dependency=self.research.active(task))
 
     def decide(self, uid, by, choice, note, route=None, headline=None, value=None):
-        by = self.policy.leader(by)
         task = self.store.get(uid)
+        by = self.research.pi(task, by)
         note = string(note, "终审依据", 6000)
         require(choice in ("deliver", "rescue", "stop"), "未知终审操作")
         require(choice == "rescue" or route is None, "只有挽救时才填写 --route")
