@@ -1,11 +1,18 @@
 """Method-agnostic scoring for the frozen detection comparison protocol."""
 
 from collections import deque
-from math import hypot, inf
+from fractions import Fraction
+from math import inf
 
 from ..fields import integer, keys, number, require
 
 PIXELS_640x512 = 640 * 512
+
+
+def _decimal_fraction(value, name, low=-10**12, high=10**12):
+    """Interpret a finite JSON number by its shortest decimal representation."""
+    number(value, name, low, high)
+    return Fraction(str(value))
 
 
 def per_million(points, pixels):
@@ -56,7 +63,16 @@ def connected_components(mask, connectivity):
                         seen.add((nx, ny))
                         queue.append((nx, ny))
             targets.append(
-                {"label": label, "x": sum_x / area, "y": sum_y / area, "area": area}
+                {
+                    "label": label,
+                    "x": sum_x / area,
+                    "y": sum_y / area,
+                    "area": area,
+                    "x_numerator": sum_x,
+                    "x_denominator": area,
+                    "y_numerator": sum_y,
+                    "y_denominator": area,
+                }
             )
     return targets
 
@@ -85,17 +101,44 @@ def normalize_targets(targets):
     require(isinstance(targets, (list, tuple)), "目标必须是列表")
     normalized = []
     labels = set()
+    exact_fields = ("x_numerator", "x_denominator", "y_numerator", "y_denominator")
     for item in targets:
-        keys(item, ("label", "x", "y", "area"))
+        optional = exact_fields if isinstance(item, dict) and all(key in item for key in exact_fields) else ()
+        keys(item, ("label", "x", "y", "area"), optional)
         label = integer(item["label"], "目标编号", 1, 10**12)
         require(label not in labels, "目标编号重复")
         labels.add(label)
+        x_decimal = _decimal_fraction(item["x"], "目标 x")
+        y_decimal = _decimal_fraction(item["y"], "目标 y")
+        if all(key in item for key in exact_fields):
+            x_numerator = integer(item["x_numerator"], "目标 x 分子", -10**400, 10**400)
+            x_denominator = integer(item["x_denominator"], "目标 x 分母", 1, 10**400)
+            y_numerator = integer(item["y_numerator"], "目标 y 分子", -10**400, 10**400)
+            y_denominator = integer(item["y_denominator"], "目标 y 分母", 1, 10**400)
+            x_exact = Fraction(x_numerator, x_denominator)
+            y_exact = Fraction(y_numerator, y_denominator)
+            require(
+                -10**12 <= x_exact <= 10**12 and -10**12 <= y_exact <= 10**12,
+                "目标精确质心超出范围",
+            )
+            require(
+                item["x"] == float(x_exact) and item["y"] == float(y_exact),
+                "目标精确质心与 x/y 显示值不一致",
+            )
+        else:
+            x_exact, y_exact = x_decimal, y_decimal
+            x_numerator, x_denominator = x_exact.as_integer_ratio()
+            y_numerator, y_denominator = y_exact.as_integer_ratio()
         normalized.append(
             {
                 "label": label,
-                "x": number(item["x"], "目标 x", -10**12, 10**12),
-                "y": number(item["y"], "目标 y", -10**12, 10**12),
+                "x": item["x"],
+                "y": item["y"],
                 "area": integer(item["area"], "目标面积", 1, 10**15),
+                "x_numerator": x_numerator,
+                "x_denominator": x_denominator,
+                "y_numerator": y_numerator,
+                "y_denominator": y_denominator,
             }
         )
     return sorted(normalized, key=lambda item: item["label"])
@@ -103,7 +146,8 @@ def normalize_targets(targets):
 
 def match_predictions(targets, predictions, radius=3):
     """Greedily match score-ordered predictions to unmatched target centroids."""
-    number(radius, "匹配半径", 0, 10**12)
+    radius_exact = _decimal_fraction(radius, "匹配半径", 0, 10**12)
+    radius_squared = radius_exact * radius_exact
     require(radius > 0, "匹配半径必须为正")
     target_rows = normalize_targets(targets)
     prediction_rows = normalize_predictions(predictions)
@@ -111,20 +155,24 @@ def match_predictions(targets, predictions, radius=3):
     matches = []
     false_positives = []
     for prediction in prediction_rows:
+        prediction_x = _decimal_fraction(prediction["x"], "预测 x")
+        prediction_y = _decimal_fraction(prediction["y"], "预测 y")
         candidates = []
         for label, target in unmatched.items():
-            distance = hypot(prediction["x"] - target["x"], prediction["y"] - target["y"])
-            if distance <= radius:
-                candidates.append((distance, label))
+            target_x = Fraction(target["x_numerator"], target["x_denominator"])
+            target_y = Fraction(target["y_numerator"], target["y_denominator"])
+            distance_squared = (prediction_x - target_x) ** 2 + (prediction_y - target_y) ** 2
+            if distance_squared <= radius_squared:
+                candidates.append((distance_squared, label))
         if not candidates:
             false_positives.append(prediction["index"])
             continue
-        distance, label = min(candidates)
+        distance_squared, label = min(candidates)
         matches.append(
             {
                 "prediction": prediction["index"],
                 "target": label,
-                "distance": distance,
+                "distance": float(distance_squared) ** 0.5,
                 "score": prediction["score"],
             }
         )

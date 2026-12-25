@@ -80,6 +80,38 @@ class DetectionEval(unittest.TestCase):
         result = match_predictions(nearest, [{"x": 2, "y": 0, "score": 1}], 2)
         self.assertEqual(result["matches"][0]["target"], 2)
 
+    def test_rational_centroid_exact_tie_uses_target_label(self):
+        mask = [[1, 1, 0, 1, 1, 0], [1, 0, 0, 0, 1, 0], [0, 0, 0, 0, 0, 0]]
+        targets = connected_components(mask, 4)
+        self.assertEqual(
+            [
+                (
+                    target["x_numerator"],
+                    target["x_denominator"],
+                    target["y_numerator"],
+                    target["y_denominator"],
+                )
+                for target in targets
+            ],
+            [(1, 3, 1, 3), (11, 3, 1, 3)],
+        )
+        predictions = [{"x": 2, "y": 0, "score": 1}, {"x": 0, "y": 0, "score": 0.5}]
+        result = match_predictions(targets, predictions, 2)
+        self.assertEqual((result["hits"], result["misses"], result["false_positives"]), (1, 1, 1))
+        self.assertEqual([match["target"] for match in result["matches"]], [1])
+        self.assertEqual(result["matches"][0]["prediction"], 0)
+        self.assertAlmostEqual(result["matches"][0]["distance"], (26 / 9) ** 0.5)
+        self.assertEqual(result["missed_targets"], [2])
+        self.assertEqual(result["false_positive_indices"], [1])
+
+    def test_matching_does_not_treat_near_tie_as_exact_tie(self):
+        targets = connected_components(
+            [[1, 1, 0, 1, 1, 0], [1, 0, 0, 0, 1, 0], [0, 0, 0, 0, 0, 0]], 4
+        )
+        result = match_predictions(targets, [{"x": 2.0000000000000004, "y": 0, "score": 1}], 2)
+        self.assertEqual(result["matches"][0]["target"], 2)
+        self.assertEqual((result["hits"], result["misses"], result["false_positives"]), (1, 1, 0))
+
     def test_zero_denominators_are_not_applicable(self):
         target = target_metrics([], [], 640, 512)
         self.assertIsNone(target["target_recall"])
