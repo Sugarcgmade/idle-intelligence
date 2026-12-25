@@ -12,7 +12,7 @@
 | discovery.opensource_language | GitHub 初学者任务的语言过滤条件。默认 Python。 |
 | limits.min_available_memory_mb | 可用内存低于这个值时暂停新批次。默认保留 1 GB。 |
 | limits.min_free_mb / workspace_mb | 保留的磁盘空间和工作区容量上限，单位 MiB。默认工作区上限 20 GiB。 |
-| limits.batch / seconds | 每次最多处理多少项、最多运行多久。检查发生在阶段之间。 |
+| limits.batch / seconds | 每次最多处理多少项、最多运行多久。检查发生在阶段之间；seconds 默认 1800，且 1–1800 秒是固定解析范围，不能配置超过 30 分钟。 |
 | limits.planned_tokens / max_attention_minutes | 安排工作的估计额度。不会改变平台的计费规则。 |
 | tracks.targets | 四条线的长期目标比例，科研 80%、洞察 10%、开源 5%、赏金 5%。整数之和须为 100。长期目标提供同阶段任务排序的偏好，并供实际投入对照。`tracks.weights` 可进一步调整优先级。 |
 | lead.highlight_value | 终审评级不低于这个值才进入“值得你读”。 |

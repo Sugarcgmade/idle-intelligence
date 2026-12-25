@@ -54,6 +54,8 @@ python idle.py next
 | 查看课题与恢复依据 | `python idle.py research pool` |
 | 查看长期资源目标及实际登记占比 | `python idle.py stats --allocation` |
 
+`run --until-deliveries` 只用于观察其他进程并发登记的新交付；普通单进程 `run` 不会产生交付。常规停止条件用 `--seconds` 或 `--until-task`。
+
 退出码：`0` 表示成功，`1` 表示业务、配置、I/O 或数据库错误，`2` 表示命令行参数语法错误，`130` 表示中断。全局参数 `--home` 必须放在子命令之前，例如 `python idle.py --home 路径 board`。
 
 `collect` 主动查询公开源。悬赏和开源来自 GitHub Issues，科研默认从 OpenAlex 查 `weak optical signal detection`，洞察从 Hacker News 近七天的科技讨论初筛。只存线索与来源链接，入选前由负责人复核原文和范围。连接失败时仍可查看已有记录。
@@ -86,4 +88,4 @@ python idle.py next
 
 [项目规则](CLAUDE.md) · [配置](config/readme.md) · [业务线](tracks/readme.md) · [工作区](workspace/readme.md) · [引擎](idle_intelligence/readme.md) · [测试](tests/readme.md)
 
-默认单个 CLI 批次最多 4 项、一个执行者、30 分钟、预计 12,000 Token 和 20 分钟人工注意力。阶段间检查时间、磁盘、20 GiB 工作区上限和可用内存。支持读取内存的主机低于 1 GiB 可用内存时暂缓。CPU、内存百分比、GPU 与电源状态需由 Agent 遵循 [资源规则](CLAUDE.md) 主动限载，平台余额只按已核实的实际值判断。研究会话通过手动指令开始，关闭后无项目服务常驻。
+默认单个 CLI 批次最多 4 项、一个执行者、预计 12,000 Token 和 20 分钟人工注意力；时长默认 30 分钟，且 30 分钟是固定上限，不能通过配置调大。阶段间检查时间、磁盘、20 GiB 工作区上限和可用内存。支持读取内存的主机低于 1 GiB 可用内存时暂缓。CPU、内存百分比、GPU 与电源状态需由 Agent 遵循 [资源规则](CLAUDE.md) 主动限载，平台余额只按已核实的实际值判断。研究会话通过手动指令开始，关闭后无项目服务常驻。
