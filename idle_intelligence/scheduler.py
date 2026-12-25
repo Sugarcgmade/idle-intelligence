@@ -140,10 +140,9 @@ def run(engine, limit=None, tokens=None, minutes=None, *, seconds=None, until_ta
     seconds = integer(seconds if seconds is not None else limits["seconds"], "本次秒数", 1, limits["seconds"])
     if until_task is not None:
         store.get(until_task)
-    start_deliveries = 0
     if until_deliveries is not None:
         integer(until_deliveries, "交付数", 1, 100)
-        start_deliveries = store.delivery_count()
+    start_deliveries = None
     end = time.monotonic() + seconds
     report = {"added": [], "processed": [], "deferred": [], "errors": [], "stop": "", "stop_kind": None}
 
@@ -171,6 +170,8 @@ def run(engine, limit=None, tokens=None, minutes=None, *, seconds=None, until_ta
         return bool(report["stop"])
 
     with exclusive(store.home):
+        if until_deliveries is not None:
+            start_deliveries = store.delivery_count()
         if stop():
             return report
         inbox = store.home / "inbox"

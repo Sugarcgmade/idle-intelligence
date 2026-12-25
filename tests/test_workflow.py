@@ -1,6 +1,7 @@
 import os
 import sqlite3
 import unittest
+from contextlib import contextmanager
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -18,6 +19,24 @@ from tests.support import Case
 
 
 class Workflow(Case):
+    def test_delivery_stop_baseline_is_read_after_batch_lock(self):
+        entered = []
+
+        @contextmanager
+        def locked(_):
+            entered.append(True)
+            yield
+
+        def deliveries():
+            return 1 if entered else 0
+
+        with (
+            patch("idle_intelligence.scheduler.exclusive", side_effect=locked),
+            patch.object(self.store, "delivery_count", side_effect=deliveries),
+        ):
+            report = run(self.engine, until_deliveries=1)
+        self.assertNotIn("target_stop", report)
+
     def test_batch_controlled_stop_returns_zero_and_errors_return_one(self):
         report = dict(added=[], processed=[], deferred=[], errors=[], stop="时间已用完", stop_kind="controlled")
         with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
