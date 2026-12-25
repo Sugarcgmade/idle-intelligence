@@ -10,6 +10,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from tracks.fields import integer, require
 
+from .policy import RESEARCH_TOPIC
+
 MAX_BYTES = 1_000_000
 TEST_BOUNTY = re.compile(r"^\s*\[\s*(?:test|demo|mock)\s+bounty\s*\]", re.I)
 EXCLUDE = re.compile(
@@ -30,7 +32,7 @@ class NoRedirect(HTTPRedirectHandler):
         raise ValueError("公开源发生重定向，本轮跳过")
 
 
-def endpoint(track, count, research_topic="infrared small target detection", opensource_language="python"):
+def endpoint(track, count, research_topic=RESEARCH_TOPIC, opensource_language="python"):
     if track == "insight":
         cutoff = int((datetime.now(UTC) - timedelta(days=7)).timestamp())
         return "https://hn.algolia.com/api/v1/search?" + urlencode(

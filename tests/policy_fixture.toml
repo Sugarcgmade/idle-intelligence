@@ -25,7 +25,7 @@ research = 1.0
 insight = 1.0
 
 [roles]
-workers = ["step-5", "neon", "helium"]
+workers = ["step-5", "gpt-6-luna", "neon", "helium"]
 allow_send = false
 
 [discovery]

@@ -42,6 +42,7 @@ class Workflow(Case):
         with self.assertRaises(ValueError):
             self.engine.decide(uid, "peer", "deliver", "ok")
         self.assertFalse(highlighted(self.store.get(uid), self.policy))
+        self.research_evidence(uid, "peer")
         t = self.engine.decide(uid, "codex", "deliver", "within scope")
         self.assertTrue(highlighted(t, self.policy))
         self.assertFalse(highlighted(self.engine.mark_read(uid), self.policy))
@@ -113,6 +114,7 @@ class Workflow(Case):
             with self.assertRaises(ValueError):
                 self.engine.review(uid, by, True, "opinion")
         self.engine.review(uid, "neon", True, "counterargument")
+        self.research_evidence(uid, "neon")
         self.assertEqual(self.engine.decide(uid, "codex", "deliver", "ok")["stage"], "delivered")
 
     def test_former_pi_cannot_take_independent_roles_after_policy_change(self):
@@ -419,7 +421,7 @@ class Workflow(Case):
         self.assertEqual(report["processed"], [uid])
 
     def test_headroom_tolerates_directories_disappearing_during_scan(self):
-        def walk(_):
+        def walk(_, **kwargs):
             yield str(self.home), ["gone"], []
 
         with (

@@ -27,7 +27,7 @@ class Launchers(Case):
         env = dict(os.environ)
         env["PATH"] = str(shim) + os.pathsep + env.get("PATH", "")
         env["IDLE_TEST_LAUNCH_LOG"] = str(self.base / "launcher.log")
-        for filename, command in (("看演示.cmd", "demo --open"), ("打开闲置智能.cmd", "run --open")):
+        for filename, command in (("看演示.cmd", "demo --open"), ("打开闲置智能.cmd", "board --open")):
             with self.subTest(filename=filename):
                 shutil.copy2(ROOT / filename, project / filename)
                 log = self.base / "launcher.log"

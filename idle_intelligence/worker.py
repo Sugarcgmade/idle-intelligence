@@ -18,14 +18,19 @@ from .scheduler import exclusive, headroom
 STEP5 = '["stepthesis","step-5"]'
 
 
-def packet(task, worker, policy):
+def packet(task, worker, policy, excerpt=None):
     at(task, "working", "review")
     require(task["track"] in policy.enabled, "方向已暂停")
     require(worker in policy.workers, "交接角色未启用")
-    fields = {k: task[k] for k in ("track", "title", "brief", "plan", "source")}
+    if excerpt is None:
+        fields = {k: task[k] for k in ("track", "title", "brief", "plan", "source")}
+    else:
+        # An explicit extract is a replacement, never an addition to private records.
+        fields = {"excerpt": raw_text(excerpt, "交接摘录", 12000, byte_limit=12000)}
     if task["stage"] == "review":
         require(worker not in (task["executor"], task["proof"]["by"]), "不能审查自己的产物或复核记录")
-        fields.update(data=task["data"], result=task["result"], proof=task["proof"])
+        if excerpt is None:
+            fields.update(data=task["data"], result=task["result"], proof=task["proof"])
         instruction = (
             "独立核对可复算的结论，指出最强反例和局限。没有把握、需要查外部来源或不达验收要求时选 fail。"
             "只返回一个 JSON 对象，verdict 为 pass 或 fail，note 为简短的中文复核依据。"
@@ -176,10 +181,10 @@ async def call_step5(message, timeout):
                     await asyncio.wait_for(process.wait(), 4)
 
 
-def assist(engine, uid, worker, send=False):
+def assist(engine, uid, worker, send=False, excerpt=None):
     with exclusive(engine.store.home):
         task = engine.store.get(uid)
-        message = packet(task, worker, engine.policy)
+        message = packet(task, worker, engine.policy, excerpt)
         if not send:
             return message
         require(worker == "step-5", "该角色仅提供手动交接，请预览材料后交给相应模型")
@@ -187,16 +192,19 @@ def assist(engine, uid, worker, send=False):
             engine.policy.allow_send,
             "ACP 自动发送默认禁用：当前通道无法证明零工具。请使用预览后手动交接，或先配置并验证零工具 profile。",
         )
+        dependency = engine.research.active(task)
         limits = engine.policy.limits
         require(
             limits["planned_tokens"] > 0
             and engine.policy.fits(task, limits["planned_tokens"], limits["max_attention_minutes"]),
             "当前交接超出预估额度，已保留任务，不会调用模型",
         )
+        require(excerpt is not None, "发送前请用 --excerpt 指定已核准的脱敏摘录，不能直接发送任务原文")
         reason = headroom(engine.store.home, limits)
         require(not reason, reason)
         timeout = min(engine.policy.limits["seconds"], 120)
         reply = asyncio.run(call_step5(message, timeout))
+        require(engine.research.active(task) == dependency, "交接期间所属课题已更新，原回答未写入")
         args = parse_answer(reply, task["stage"])
         if task["stage"] == "review":
             return engine.review(uid, worker, *args, expected=task["rev"])

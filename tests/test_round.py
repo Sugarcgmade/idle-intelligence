@@ -99,7 +99,7 @@ class RealRound(Case):
         uid = self.new({"track": "research", "title": "No plan"})
         with self.assertRaises(ValueError):
             self.engine.prepare(uid, "owner", self.sample()["data"])
-        self.engine.plan(uid, "owner", "value", "goal")
+        self.engine.plan(uid, "owner", "value", "goal", self.assessment())
         run(self.engine)
         with self.assertRaises(ValueError):
             self.engine.prepare(uid, "codex", self.sample()["data"])

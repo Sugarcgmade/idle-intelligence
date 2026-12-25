@@ -20,10 +20,13 @@ from idle_intelligence.gitops import git, head_blob, history_log, scan, scan_tit
 from idle_intelligence.policy import ROOT, Policy
 from idle_intelligence.reports import dashboard, detail, documents, export, markdown
 from idle_intelligence.store import Store
-from tests.support import Case
+from tests.support import Case, RESEARCH_EXAMPLES
 
 
 class Integration(Case):
+    def research_plan(self, *args):
+        return self.cli("plan", *args, "--assessment", str(RESEARCH_EXAMPLES / "assessment-example.json"))
+
     def cli(self, *args, home=None, expected=0):
         proc = subprocess.run(
             [sys.executable, str(ROOT / "idle.py"), "--home", str(home or self.home), *args],
@@ -85,7 +88,7 @@ class Integration(Case):
     def test_cli_wires_note_prepare_assist_and_scan(self):
         self.cli("add", "research", "manual")
         self.cli("note", "1", "progress", "--by", "owner")
-        self.cli("plan", "1", "--by", "codex", "--why", "test", "--criterion", "measurement")
+        self.research_plan("1", "--by", "codex", "--why", "test", "--criterion", "measurement")
         data = self.base / "data.json"
         data.write_text(json.dumps(self.sample()["data"]), encoding="utf-8")
         self.cli("prepare", "1", str(data), "--by", "codex")
@@ -207,7 +210,7 @@ class Integration(Case):
 
     def test_cli_manual_and_memory(self):
         self.cli("add", "research", "配对分析", "--brief", "素材")
-        self.cli("plan", "1", "--why", "test", "--criterion", "measurement", "--by", "owner")
+        self.research_plan("1", "--why", "test", "--criterion", "measurement", "--by", "owner")
         self.cli("run")
         answer, proof = self.base / "答案.md", self.base / "证据.md"
         answer.write_text("first", encoding="utf-8")
@@ -287,7 +290,7 @@ class Integration(Case):
 
     def test_submit_and_verify_preserve_artifact_whitespace(self):
         self.cli("add", "research", "manual artifact")
-        self.cli("plan", "1", "--by", "codex", "--why", "test", "--criterion", "exact bytes")
+        self.research_plan("1", "--by", "codex", "--why", "test", "--criterion", "exact bytes")
         self.cli("run")
         answer = self.base / "answer.md"
         body = "  indented code\n\n"

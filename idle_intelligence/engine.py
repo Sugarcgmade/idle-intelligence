@@ -5,6 +5,7 @@ from tracks.fields import integer, require, string, text
 
 from .inputs import normalize
 from .policy import actor, digest
+from .research import Research
 
 STAGES = {
     "new": "待立项",
@@ -38,6 +39,8 @@ def next_action(task):
         return f"用 resume {task['id']} 从{STAGES[task['stage']]}继续"
     if task["stage"] == "checking":
         return "用 run 自动复核" if task["data"] else "由独立验证者用 verify 登记复核证据"
+    if task["stage"] == "ready" and task["track"] == "research" and not task.get("research"):
+        return "由 PI 用 research assess 补录旧科研立项"
     return ACTIONS[task["stage"]]
 
 
@@ -50,18 +53,28 @@ class Engine:
     def __init__(self, store, policy):
         self.store = store
         self.policy = policy
+        self.research = Research(store, policy)
 
     def add(self, raw, origin="命令行"):
         return self.store.discover(normalize(raw, self.policy), origin)
 
-    def plan(self, uid, by, why, criterion):
+    def plan(self, uid, by, why, criterion, assessment=None):
         by = self.policy.leader(by)
         task = self.store.get(uid)
         at(task, "new")
         require(task["track"] in self.policy.enabled, "此方向已停用")
+        dependency = None
+        if task["track"] == "research":
+            require(assessment is not None, "科研立项需要 --assessment FILE，见 tracks/research/readme.md")
+            dependency = self.research.bind(task, assessment)
+        else:
+            require(assessment is None, "--assessment 只适用于科研立项")
         task["plan"] = dict(by=by, why=string(why, "选题理由"), criterion=string(criterion, "验收条件"))
         task["stage"] = "ready"
-        return self.store.update(task, by, "planned", task["plan"]["why"], task["plan"])
+        detail = dict(task["plan"])
+        if assessment is not None:
+            detail["research"] = task["research"]
+        return self.store.update(task, by, "planned", task["plan"]["why"], detail, dependency=dependency)
 
     def prepare(self, uid, by, data):
         by = self.policy.leader(by)
@@ -69,6 +82,10 @@ class Engine:
         at(task, "ready")
         require(task["track"] in self.policy.enabled, "此方向已停用")
         require(task["data"] is None and not task["rescues"], "不能覆盖原有材料或挽救路线")
+        require(task["track"] != "research" or task.get("research"), "绑定材料前请用 research assess 补录旧科研立项")
+        dependency = self.research.active(task)
+        if task.get("research"):
+            require("experiment" in task["research"], "请先冻结实验方案，原立项保留，可另开科研任务")
         spec = {k: task[k] for k in ("title", "track", "brief", "value", "chance", "attention")}
         if task["source"]:
             spec["source"] = task["source"]
@@ -82,14 +99,17 @@ class Engine:
             "prepared",
             "已绑定本地计算材料，原问题和验收条件保留",
             {"digest": digest(task["data"]), "previous_tokens": previous},
+            dependency=dependency,
         )
 
     def pause(self, uid, paused, reason):
         task = self.store.get(uid)
         require(task["stage"] not in TERMINAL, "已归档，无需暂停或恢复")
         require(paused != task["paused"], "已处于该状态，不重复操作")
+        dependency = None if paused else self.research.active(task)
         task["paused"] = paused
-        return self.store.update(task, "owner", "paused" if paused else "resumed", string(reason, "备注"))
+        return self.store.update(task, "owner", "paused" if paused else "resumed", string(reason, "备注"),
+                                 dependency=dependency)
 
     def note(self, uid, by, note):
         task = self.store.get(uid)
@@ -106,15 +126,19 @@ class Engine:
     def execute(self, task):
         at(task, "ready")
         require(task["track"] in self.policy.enabled, "此方向已停用")
+        require(task["track"] != "research" or task.get("research"), "首次执行前请用 research assess 补录旧科研立项")
+        dependency = self.research.active(task)
         if task["data"] is None:
             task["stage"] = "working"
-            return self.store.update(task, "system", "handoff", "已生成执行交接单，等待执行者返回产物")
+            return self.store.update(task, "system", "handoff", "已生成执行交接单，等待执行者返回产物",
+                                     dependency=dependency)
         result = MODULES[task["track"]].work(task["data"])
-        return self._submit(task, "python", result)
+        return self._submit(task, "python", result, dependency)
 
-    def _submit(self, task, by, result):
+    def _submit(self, task, by, result, dependency):
         task.update(executor=by, result=result, stage="checking")
-        return self.store.update(task, by, "submitted", result["summary"], {"digest": digest(result)})
+        return self.store.update(task, by, "submitted", result["summary"], {"digest": digest(result)},
+                                 dependency=dependency)
 
     def submit(self, uid, by, summary, body, expected=None):
         task = self.store.get(uid)
@@ -125,7 +149,7 @@ class Engine:
             "summary": string(summary, "结论", 300),
             "body": text(body, "产物", self.policy.max_bytes, byte_limit=self.policy.max_bytes),
         }
-        return self._submit(task, by, result)
+        return self._submit(task, by, result, self.research.active(task))
 
     def _independent(self, task, by, *excluded):
         by = actor(by)
@@ -133,7 +157,7 @@ class Engine:
         historical_pi.update(
             event["actor"]
             for event in self.store.events(task["id"])
-            if event["action"] in ("planned", "prepared", "rescued")
+            if event["action"] in ("planned", "prepared", "rescued", "research-assessed", "research-evidence")
         )
         require(
             by not in (*self.policy.leaders, *historical_pi, "system", "python", *excluded),
@@ -144,8 +168,9 @@ class Engine:
     def check(self, task):
         at(task, "checking")
         require(task["data"] is not None, "自定义任务需提供独立验证证据")
+        dependency = self.research.active(task)
         ok, note = MODULES[task["track"]].check(task["data"], task["result"])
-        return self._verify(task, "system", ok, note)
+        return self._verify(task, "system", ok, note, dependency)
 
     def verify(self, uid, by, ok, evidence):
         task = self.store.get(uid)
@@ -157,13 +182,14 @@ class Engine:
             evidence.split() != task["result"]["body"].split(),
             "请提供独立复核记录，不能直接复制产物",
         )
-        return self._verify(task, by, ok, evidence)
+        return self._verify(task, by, ok, evidence, self.research.active(task))
 
-    def _verify(self, task, by, ok, evidence):
+    def _verify(self, task, by, ok, evidence, dependency):
         require(type(ok) is bool, "复核需明确通过或失败")
         task["proof"] = dict(by=by, passed=ok, evidence=evidence, digest=digest(task["result"]))
         task["stage"] = "review" if ok else "decision"
-        return self.store.update(task, by, "verified" if ok else "failed", evidence, {"passed": ok})
+        return self.store.update(task, by, "verified" if ok else "failed", evidence, {"passed": ok},
+                                 dependency=dependency)
 
     def review(self, uid, by, ok, note, expected=None):
         task = self.store.get(uid)
@@ -176,7 +202,8 @@ class Engine:
             by=by, passed=ok, note=string(note, "反例与审查意见", 6000), digest=digest(task["result"])
         )
         task["stage"] = "decision"
-        return self.store.update(task, by, "approved" if ok else "rejected", task["review"]["note"])
+        return self.store.update(task, by, "approved" if ok else "rejected", task["review"]["note"],
+                                 dependency=self.research.active(task))
 
     def decide(self, uid, by, choice, note, route=None, headline=None, value=None):
         by = self.policy.leader(by)
@@ -185,22 +212,29 @@ class Engine:
         require(choice in ("deliver", "rescue", "stop"), "未知终审操作")
         require(choice == "rescue" or route is None, "只有挽救时才填写 --route")
         require(choice == "deliver" or (headline is None and value is None), "只有交付时才填写摘要或评级")
+        dependency = None
         if choice == "stop":
             at(task, *[s for s in STAGES if s not in TERMINAL])
             task["stage"] = "closed"
         else:
             at(task, "decision")
+            dependency = self.research.active(task)
         if choice == "deliver":
             for check in (task["proof"], task["review"]):
                 require(
                     check and check["passed"] and check["digest"] == digest(task["result"]),
                     "证据或独立审查未通过，不能交付",
                 )
+            if task["track"] == "research":
+                self.research.deliver(task)
             task["stage"] = "delivered"
         if choice == "rescue":
+            require(task["track"] != "research" or task.get("research"), "旧科研任务请留档，新路线可另开任务并预先冻结方案")
             require(task["rescues"] == 0, "挽救机会已用完，请记录结论并终止")
             route = string(route, "挽救的新路线", 2000)
             previous = {k: task[k] for k in ("result", "executor", "proof", "review", "data", "plan")}
+            if "research_evidence" in task:
+                previous["research_evidence"] = task.pop("research_evidence")
             task["plan"] = dict(task["plan"], rescue=route)
             # Return as an explicit handoff, never rerun the identical failed recipe.
             task.update(
@@ -213,14 +247,15 @@ class Engine:
                 data=None,
                 tokens=max(1, task["tokens"] or 2000),
             )
-            return self.store.update(task, by, "rescued", note, {"route": route, "previous": previous})
+            return self.store.update(task, by, "rescued", note, {"route": route, "previous": previous},
+                                     dependency=dependency)
         task["decision"] = {"by": by, "note": note, "choice": choice}
         if choice == "deliver":
             task["decision"]["headline"] = (
                 task["result"]["summary"] if headline is None else string(headline, "交付摘要", 300)
             )
             task["decision"]["value"] = task["value"] if value is None else integer(value, "评级", 1, 5)
-        return self.store.update(task, by, choice, note, task["decision"])
+        return self.store.update(task, by, choice, note, task["decision"], dependency=dependency)
 
     def mark_read(self, uid):
         task = self.store.get(uid)

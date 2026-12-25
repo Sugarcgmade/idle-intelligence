@@ -1,0 +1,43 @@
+{
+  "direction": "free",
+  "risk": "steady",
+  "tier": "probe",
+  "origin": "first-principles",
+  "contribution": "new-question",
+  "driver": "theory",
+  "rationale": "离线演示。检查同一批虚构样本的配对时间差如何避免样本难度干扰。",
+  "derivation": "按样本相减，如果两项耗时都有相同的样本难度项，配对差会消去这个加性项。",
+  "change": "检查配对差能告诉我们什么，以及哪些归因仍需实际对照。",
+  "scores": {
+    "value": {"points": 15, "why": "练习冻结可复算的问题。"},
+    "originality": {"points": 0, "why": "虚构材料不产生创新声明。"},
+    "depth": {"points": 7, "why": "只检验配对差的含义。"},
+    "testability": {"points": 10, "why": "示例包含全部配对值。"},
+    "extension": {"points": 6, "why": "可提示真实实验如何保留对照。"}
+  },
+  "premises": ["共用样本难度可作为加性项分析"],
+  "assumptions": "仅为演示而假定样本成对，样本间独立。没有真实运行时间记录。",
+  "baseline": "示例文件给出的第一列运行时间。",
+  "falsifier": "只要算术或配对不一致，描述性结论即失效。",
+  "budget": "一次本地复算与一次模拟复核。",
+  "literature": {
+    "searched_at": "2025-01-01",
+    "gap_state": "pending",
+    "gap": "本文件是离线演示。三条记录均为待核查的检索范围，没有查询外部材料。",
+    "records": [
+      {"domain": "field", "status": "unchecked", "query": "paired runtime measurements", "source": "待查本领域原文", "gap": "尚待核查"},
+      {"domain": "adjacent", "status": "unchecked", "query": "paired benchmark timing", "source": "待查软件性能文献", "gap": "尚待核查"},
+      {"domain": "math", "status": "unchecked", "query": "paired sign test assumptions", "source": "待查统计教材", "gap": "尚待核查"}
+    ]
+  },
+  "deep_learning": false,
+  "claims_novelty": false,
+  "important_math": false,
+  "experiment": {
+    "samples": "example.json 的八对虚构时间。",
+    "metrics": "耗时越低越好；报告逐对差、胜平负、均值和中位数。",
+    "controls": "两列样本按同序匹配。",
+    "comparison_budget": "每个样本贡献一对数值，每对权重相同。",
+    "stop_condition": "全部八对处理完毕或遇到不一致即停。"
+  }
+}

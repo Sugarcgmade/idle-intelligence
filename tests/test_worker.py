@@ -66,7 +66,7 @@ class Worker(Case):
             patch("idle_intelligence.worker.asyncio.create_subprocess_exec", side_effect=spawn),
             self.assertRaisesRegex(ValueError, message),
         ):
-            assist(self.engine, uid, "step-5", True)
+            assist(self.engine, uid, "step-5", True, "sanitized example")
         after = self.store.get(uid)
         self.assertEqual((after["stage"], after["rev"]), (before["stage"], before["rev"]))
         self.assertEqual(len(processes), 1)
@@ -112,14 +112,56 @@ class Worker(Case):
             caller.assert_not_called()
         self.assertEqual(self.store.get(uid)["stage"], "review")
 
+    def test_minimal_packet_never_includes_raw_content_or_falls_back(self):
+        uid = self.checked()
+        before = self.store.get(uid)
+        self.enable_send()
+        with patch("idle_intelligence.worker.call_step5") as caller:
+            for worker in ("step-5", "gpt-6-luna"):
+                text = assist(self.engine, uid, worker, excerpt="检查 1+1=2")
+                self.assertEqual(json.loads(text.split("\n", 1)[1]), {"excerpt": "检查 1+1=2"})
+                for invalid in (" ", "光" * 4001, "a" * 12000):
+                    with self.assertRaises(ValueError):
+                        assist(self.engine, uid, worker, excerpt=invalid)
+            with self.assertRaisesRegex(ValueError, "手动"):
+                assist(self.engine, uid, "gpt-6-luna", True, "public")
+            with self.assertRaisesRegex(ValueError, "--excerpt"):
+                assist(self.engine, uid, "step-5", True)
+            caller.assert_not_called()
+        self.assertEqual(self.store.get(uid), before)
+
+    def test_minimal_work_packet_keeps_independence(self):
+        uid = self.ready({"track": "insight", "title": "private title", "brief": "private material"})
+        run(self.engine)
+        preview = assist(self.engine, uid, "gpt-6-luna", excerpt="public example")
+        self.assertNotIn("private", preview)
+        self.engine.submit(uid, "gpt-6-luna", "example", "draft")
+        self.engine.verify(uid, "peer", True, "separate notes")
+        with self.assertRaisesRegex(ValueError, "不能审查"):
+            assist(self.engine, uid, "gpt-6-luna", excerpt="public example")
+
+    def test_changed_topic_during_model_call_rejects_answer(self):
+        uid = self.checked()
+        self.enable_send()
+        before = self.store.get(uid)
+        with (
+            patch.object(self.engine.research, "active", side_effect=[(99, 2), (99, 4)]),
+            patch("idle_intelligence.worker.call_step5", return_value='{"verdict":"pass","note":"limited"}'),
+            self.assertRaisesRegex(ValueError, "所属课题已更新"),
+        ):
+            assist(self.engine, uid, "step-5", True, "example")
+        self.assertEqual(self.store.get(uid), before)
+
     def test_one_review_then_pi_regrades(self):
         uid = self.checked()
         self.enable_send()
-        with patch("idle_intelligence.worker.call_step5", return_value='{"verdict":"pass","note":"limited"}'):
-            task = assist(self.engine, uid, "step-5", send=True)
+        with patch("idle_intelligence.worker.call_step5", return_value='{"verdict":"pass","note":"limited"}') as call:
+            task = assist(self.engine, uid, "step-5", send=True, excerpt="example")
+            self.assertEqual(json.loads(call.call_args.args[0].split("\n", 1)[1]), {"excerpt": "example"})
         self.assertEqual(task["stage"], "decision")
         self.assertEqual(task["review"]["by"], "step-5")
         self.assertFalse(highlighted(task, self.policy))
+        self.research_evidence(uid, "step-5")
         result = self.engine.decide(uid, "codex", "deliver", "quality", headline="new headline", value=1)
         self.assertFalse(highlighted(result, self.policy))
         self.assertEqual(headline(result), "new headline")
@@ -131,7 +173,7 @@ class Worker(Case):
         with patch(
             "idle_intelligence.worker.call_step5", return_value='{"summary":"draft","body":"analysis"}'
         ):
-            task = assist(self.engine, uid, "step-5", True)
+            task = assist(self.engine, uid, "step-5", True, "example")
         self.assertEqual(task["stage"], "checking")
         self.engine.verify(uid, "peer", True, "independent replay")
         with self.assertRaises(ValueError):
@@ -144,7 +186,7 @@ class Worker(Case):
             patch("idle_intelligence.worker.call_step5", return_value='{"verdict":"pass","note":""}'),
             self.assertRaises(ValueError),
         ):
-            assist(self.engine, uid, "step-5", True)
+            assist(self.engine, uid, "step-5", True, "example")
 
         async def late(*_):
             self.engine.note(uid, "owner", "additional context")
@@ -154,7 +196,7 @@ class Worker(Case):
             patch("idle_intelligence.worker.call_step5", side_effect=late),
             self.assertRaisesRegex(ValueError, "更新"),
         ):
-            assist(self.engine, uid, "step-5", True)
+            assist(self.engine, uid, "step-5", True, "example")
         self.assertEqual(self.store.get(uid)["stage"], "review")
 
     def test_send_is_disabled_by_default(self):

@@ -85,7 +85,10 @@ def headroom(home, limits):
     except OSError:
         return "工作区容量检查失败，请检查权限或临时 I/O 错误后继续"
     size = 0
-    for root, folders, files in os.walk(home):
+    walk_errors = []
+    for root, folders, files in os.walk(home, onerror=walk_errors.append):
+        if walk_errors:
+            return "工作区容量检查失败，请检查权限或临时 I/O 错误后继续"
         kept = []
         for name in folders:
             try:
@@ -105,16 +108,23 @@ def headroom(home, limits):
                 return "工作区容量检查失败，请检查权限或临时 I/O 错误后继续"
             if size >= limits["workspace_mb"] * mb:
                 return "工作区已达容量上限，请先备份并整理"
+    if walk_errors:
+        return "工作区容量检查失败，请检查权限或临时 I/O 错误后继续"
     return None
 
 
 def ranked(tasks, policy):
     order = {"checking": 0, "decision": 1, "review": 2, "working": 3, "ready": 4, "new": 5}
-    active = (t for t in tasks if t["stage"] not in TERMINAL and not t["paused"])
+    tasks = list(tasks)
+    blocked = {t["id"] for t in tasks if t.get("topic_state", {}).get("status", "active") != "active"}
+    active = (
+        t for t in tasks if t["stage"] not in TERMINAL and not t["paused"]
+        and t.get("research", {}).get("topic") not in blocked
+    )
     return sorted(active, key=lambda t: (order[t["stage"]], -policy.score(t), t["id"]))
 
 
-def run(engine, limit=None, tokens=None, minutes=None):
+def run(engine, limit=None, tokens=None, minutes=None, *, seconds=None, until_task=None, until_deliveries=None):
     store, policy = engine.store, engine.policy
     limits = policy.limits
     cap = integer(limit if limit is not None else limits["batch"], "批次", 1, limits["batch"])
@@ -127,10 +137,26 @@ def run(engine, limit=None, tokens=None, minutes=None):
         0,
         limits["max_attention_minutes"],
     )
-    end = time.monotonic() + limits["seconds"]
+    seconds = integer(seconds if seconds is not None else limits["seconds"], "本次秒数", 1, limits["seconds"])
+    if until_task is not None:
+        store.get(until_task)
+    start_deliveries = 0
+    if until_deliveries is not None:
+        integer(until_deliveries, "交付数", 1, 100)
+        start_deliveries = store.delivery_count()
+    end = time.monotonic() + seconds
     report = {"added": [], "processed": [], "deferred": [], "errors": [], "stop": ""}
 
+    def goal_reached():
+        if until_task is not None and until_task in report["processed"]:
+            report["target_stop"] = f"已处理指定任务 #{until_task}，本次条件达到"
+        elif until_deliveries is not None and store.delivery_count() - start_deliveries >= until_deliveries:
+            report["target_stop"] = f"本批次新增交付达到 {until_deliveries} 项"
+        return bool(report.get("target_stop"))
+
     def stop():
+        if goal_reached():
+            return True
         if time.monotonic() >= end:
             report["stop"] = "本轮时间已用完，下次 run 继续"
         else:
@@ -155,10 +181,14 @@ def run(engine, limit=None, tokens=None, minutes=None):
             if time.monotonic() >= end:
                 report["stop"] = "达到时间上限，下次 run 继续"
                 return report
+            if goal_reached():
+                return report
             try:
                 uid, created = engine.add(parse(path, policy), path.name)
                 if created:
                     report["added"].append(uid)
+                    if stop():
+                        return report
                     if len(report["added"]) >= cap:
                         break
             except (ValueError, OSError) as exc:
@@ -176,22 +206,31 @@ def run(engine, limit=None, tokens=None, minutes=None):
                 continue
             if task["stage"] == "checking" and task["data"] is None:
                 continue
+            if task["stage"] == "ready" and task["track"] == "research" and not task.get("research"):
+                report["deferred"].append(task["id"])
+                continue
             if task["stage"] == "ready" and not policy.fits(task, tokens, minutes):
                 report["deferred"].append(task["id"])
                 continue
             # Never walk the workspace once per idle candidate or deferred task.
             if stop():
                 break
+            worked = False
             try:
                 if task["stage"] == "ready":
                     task = engine.execute(task)
+                    worked = True
                     tokens -= task["tokens"]
                     minutes -= task["attention"]
-                report["processed"].append(task["id"])
                 if task["stage"] == "checking" and not stop():
                     engine.check(task)
+                    worked = True
             except (ValueError, OSError) as exc:
                 report["errors"].append(f"#{task['id']} · {exc}")
+            if worked:
+                report["processed"].append(task["id"])
+            if report["stop"] or goal_reached() or (worked and stop()):
+                break
     if time.monotonic() >= end and not report["stop"]:
         report["stop"] = "本轮时间已用完，下次 run 继续"
     return report

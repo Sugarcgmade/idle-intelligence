@@ -11,7 +11,7 @@ py -3 -c "import sys; raise SystemExit(sys.version_info < (3, 11))" >nul 2>&1
 if errorlevel 1 goto missing_python
 set "PYTHON=py -3"
 :run_idle
-%PYTHON% idle.py run --open
+%PYTHON% idle.py board --open
 set "RESULT=%ERRORLEVEL%"
 if not "%RESULT%"=="0" pause
 endlocal & exit /b %RESULT%

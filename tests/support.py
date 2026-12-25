@@ -9,6 +9,8 @@ from idle_intelligence.inputs import parse
 from idle_intelligence.policy import ROOT, Policy
 from idle_intelligence.store import Store
 
+RESEARCH_EXAMPLES = ROOT / "tracks" / "research"
+
 
 def remove_fixture(folder):
     # Git marks its object files read-only on Windows.
@@ -43,9 +45,19 @@ class Case(unittest.TestCase):
         return self.engine.add(raw or self.sample())[0]
 
     def ready(self, raw=None):
+        raw = raw or self.sample()
         uid = self.new(raw)
-        self.engine.plan(uid, "codex", "worth testing", "compare with baseline")
+        assessment = self.assessment() if raw["track"] == "research" else None
+        self.engine.plan(uid, "codex", "worth testing", "compare with baseline", assessment)
         return uid
+
+    def assessment(self):
+        return parse(RESEARCH_EXAMPLES / "assessment-example.json", self.policy)
+
+    def research_evidence(self, uid, reviewer):
+        evidence = parse(RESEARCH_EXAMPLES / "validation-example.json", self.policy)
+        evidence["l3_reviewer"] = reviewer
+        return self.engine.research.evidence(uid, "codex", evidence)
 
     def checked(self, raw=None):
         uid = self.ready(raw)
@@ -56,5 +68,7 @@ class Case(unittest.TestCase):
     def delivered(self, raw=None):
         uid = self.checked(raw)
         self.engine.review(uid, "external", True, "limited evidence")
+        if self.store.get(uid)["track"] == "research":
+            self.research_evidence(uid, "external")
         self.engine.decide(uid, "codex", "deliver", "limited scope")
         return uid

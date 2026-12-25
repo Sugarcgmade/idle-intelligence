@@ -65,6 +65,12 @@ summary::-webkit-details-marker{display:none}
 .body{padding:16px 24px 32px;overflow-wrap:anywhere;line-height:1.8}
 .body p{white-space:pre-wrap;max-width:68ch;margin:4px 0 18px}
 .body h4{font-size:13px;color:var(--sub);font-weight:600}
+.research-reading{padding:16px 20px;margin:0 0 20px;background:#f0f8f5;border-left:3px solid var(--mint)}
+.research-reading h4{color:var(--mint);margin:0}
+.research-reading details{border-top:1px solid #cfe3da}
+.entry .research-reading details summary{display:block;padding:8px 0;background:none;font-weight:600;color:var(--mint)}
+.research-reading summary::before{content:"＋ ";font-weight:400}
+.research-reading details[open] summary::before{content:"− "}
 .reading{padding:22px 20px;background:#eaf3ff;border-radius:3px 20px 3px 3px;border-top:4px solid var(--blue)}
 .reading h2{display:flex;justify-content:space-between;gap:14px}
 .reading p,.pick span{color:#395572;display:block;margin-top:10px;font-size:14px}
@@ -92,7 +98,8 @@ footer{display:flex;justify-content:space-between;gap:14px;border-top:1px solid 
 $banner
 <main>
 <aside>
-<div class="reading"><h2>值得你读 <span>$unread</span></h2>$picks</div>
+<div class="reading"><h2>值得你读 <span>$unread</span></h2>$picks
+<p><a href="research-map.html">课题与知识地图</a> · <a href="research-week.html">科研周报</a> · <a href="research-month.html">月报</a></p></div>
 <div class="stats"><h2>投入与回报</h2><dl>$stats</dl>
 <p>只统计已登记的投入和反馈。交付项缺少用量时，先显示登记进度。</p></div>
 </aside>

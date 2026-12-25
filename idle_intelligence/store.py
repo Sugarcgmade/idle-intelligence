@@ -301,6 +301,12 @@ class Store:
     def receipts(self):
         return [dict(row) for row in self.db.execute("SELECT * FROM receipt ORDER BY rowid")]
 
+    def delivery_count(self):
+        return self.db.execute("SELECT COUNT(*) FROM event WHERE action='deliver'").fetchone()[0]
+
+    def deliveries(self):
+        return dict(self.db.execute("SELECT task, at FROM event WHERE action='deliver' ORDER BY seq"))
+
     def _record(self, uid, revision, at, by, action, note, detail):
         self.db.execute(
             "INSERT INTO event(task,revision,at,actor,action,note,detail) VALUES(?,?,?,?,?,?,?)",
@@ -354,7 +360,7 @@ class Store:
             uid = self.db.execute("SELECT id FROM task WHERE fingerprint=?", (fingerprint,)).fetchone()[0]
             return uid, False
 
-    def update(self, task, by, action, note, detail=None, receipt=None):
+    def update(self, task, by, action, note, detail=None, receipt=None, *, dependency=None):
         uid, rev = task["id"], task["rev"]
         body = {k: v for k, v in task.items() if k not in ("id", "rev")}
         body["updated"] = now()
@@ -371,11 +377,13 @@ class Store:
                     self.db.execute("INSERT INTO receipt VALUES (?,?,?,?,?)", (ref, uid, kind, amount, note))
                 except sqlite3.IntegrityError as exc:
                     raise ValueError(f"凭据 {ref} 已登记，未重复计入") from exc
-            cur = self.db.execute(
-                "UPDATE task SET body=?, revision=revision+1 WHERE id=? AND revision=?",
-                (encode(body), uid, rev),
-            )
-            require(cur.rowcount == 1, "任务刚被更新，请重新查看最新状态后再操作")
+            sql = "UPDATE task SET body=?, revision=revision+1 WHERE id=? AND revision=?"
+            args = (encode(body), uid, rev)
+            if dependency is not None:
+                sql += " AND EXISTS (SELECT 1 FROM task AS parent WHERE parent.id=? AND parent.revision=?)"
+                args += dependency
+            cur = self.db.execute(sql, args)
+            require(cur.rowcount == 1, "任务或所属课题刚被更新，请重新查看最新状态后再操作")
             self._record(uid, rev + 1, body["updated"], by, action, note, detail or {})
         return self.get(uid)
 
